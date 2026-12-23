@@ -1,24 +1,24 @@
 package me.neznamy.tab.shared.features;
 
-import java.util.Collections;
-import java.util.UUID;
-
-import lombok.Getter;
 import me.neznamy.tab.shared.TAB;
 import me.neznamy.tab.shared.TabConstants;
-import me.neznamy.tab.shared.chat.EnumChatFormat;
-import me.neznamy.tab.shared.chat.TabComponent;
+import me.neznamy.tab.shared.TabConstants.CpuUsageCategory;
+import me.neznamy.tab.shared.cpu.CpuManager;
+import me.neznamy.tab.shared.cpu.TimedCaughtTask;
+import me.neznamy.tab.shared.features.belowname.BelowName;
 import me.neznamy.tab.shared.features.nametags.NameTag;
-import me.neznamy.tab.shared.features.redis.RedisPlayer;
-import me.neznamy.tab.shared.features.redis.RedisSupport;
-import me.neznamy.tab.shared.features.redis.feature.RedisBelowName;
-import me.neznamy.tab.shared.features.redis.feature.RedisTeams;
-import me.neznamy.tab.shared.features.redis.feature.RedisYellowNumber;
+import me.neznamy.tab.shared.features.playerlistobjective.YellowNumber;
+import me.neznamy.tab.shared.features.proxy.ProxyPlayer;
+import me.neznamy.tab.shared.features.proxy.ProxySupport;
 import me.neznamy.tab.shared.features.types.EntryAddListener;
 import me.neznamy.tab.shared.features.types.TabFeature;
 import me.neznamy.tab.shared.platform.Scoreboard;
 import me.neznamy.tab.shared.platform.TabPlayer;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
+import java.util.Collections;
+import java.util.UUID;
 
 /**
  * This feature attempts to provide compatibility with nick/disguise plugins by
@@ -27,15 +27,10 @@ import org.jetbrains.annotations.Nullable;
  */
 public class NickCompatibility extends TabFeature implements EntryAddListener {
 
-    @Getter private final String featureName = "Nick compatibility";
-
     @Nullable private final NameTag nameTags = TAB.getInstance().getNameTagManager();
     @Nullable private final BelowName belowname = TAB.getInstance().getFeatureManager().getFeature(TabConstants.Feature.BELOW_NAME);
     @Nullable private final YellowNumber yellownumber = TAB.getInstance().getFeatureManager().getFeature(TabConstants.Feature.YELLOW_NUMBER);
-    @Nullable private final RedisSupport redis = TAB.getInstance().getFeatureManager().getFeature(TabConstants.Feature.REDIS_BUNGEE);
-    @Nullable private final RedisTeams redisTeams = redis == null ? null : redis.getRedisTeams();
-    @Nullable private final RedisYellowNumber redisYellowNumber = redis == null ? null : redis.getRedisYellowNumber();
-    @Nullable private final RedisBelowName redisBelowName = redis == null ? null : redis.getRedisBelowName();
+    @Nullable private final ProxySupport proxy = TAB.getInstance().getFeatureManager().getFeature(TabConstants.Feature.PROXY_SUPPORT);
 
     public synchronized void onEntryAdd(TabPlayer packetReceiver, UUID id, String name) {
         TabPlayer packetPlayer = TAB.getInstance().getPlayerByTabListUUID(id);
@@ -51,88 +46,94 @@ public class NickCompatibility extends TabFeature implements EntryAddListener {
             TAB.getInstance().debug("Processing name change of player " + packetPlayer.getName() + " to " + name);
             processNameChange(packetPlayer);
         }
-        if (redis != null) {
-            RedisPlayer redisPlayer = redis.getRedisPlayers().get(id);
-            if (redisPlayer == null) return;
-            if (!redisPlayer.getNickname().equals(name)) {
-                redisPlayer.setNickname(name);
-                TAB.getInstance().debug("Processing name change of redis player " + redisPlayer.getName() + " to " + name);
-                processNameChange(redisPlayer);
+        if (proxy != null) {
+            ProxyPlayer proxyPlayer = proxy.getProxyPlayers().get(id);
+            if (proxyPlayer == null) return;
+            if (!proxyPlayer.getNickname().equals(name)) {
+                proxyPlayer.setNickname(name);
+                TAB.getInstance().debug("[Proxy Support] Processing name change of proxy player " + proxyPlayer.getName() + " to " + name);
+                processNameChange(proxyPlayer);
             }
         }
     }
 
-    private void processNameChange(TabPlayer player) {
-        TAB.getInstance().getCPUManager().runMeasuredTask(featureName, TabConstants.CpuUsageCategory.NICK_PLUGIN_COMPATIBILITY, () -> {
-            if (nameTags != null && !nameTags.hasTeamHandlingPaused(player))
-                for (TabPlayer viewer : TAB.getInstance().getOnlinePlayers()) {
-                    String prefix = player.getProperty(TabConstants.Property.TAGPREFIX).getFormat(viewer);
-                    viewer.getScoreboard().unregisterTeam(nameTags.getSorting().getShortTeamName(player));
-                    viewer.getScoreboard().registerTeam(
-                            nameTags.getSorting().getShortTeamName(player),
-                            prefix,
-                            player.getProperty(TabConstants.Property.TAGSUFFIX).getFormat(viewer),
-                            nameTags.getTeamVisibility(player, viewer) ? Scoreboard.NameVisibility.ALWAYS : Scoreboard.NameVisibility.NEVER,
-                            nameTags.getCollisionManager().getCollision(player) ? Scoreboard.CollisionRule.ALWAYS : Scoreboard.CollisionRule.NEVER,
+    /**
+     * Processes name change in all features.
+     *
+     * @param   player
+     *          Player to update in all features
+     */
+    public void processNameChange(@NotNull TabPlayer player) {
+        CpuManager cpu = TAB.getInstance().getCpu();
+        cpu.getProcessingThread().execute(new TimedCaughtTask(cpu, () -> {
+            if (nameTags != null && !player.teamData.isDisabled())
+                for (TabPlayer viewer : nameTags.getOnlinePlayers().getPlayers()) {
+                    viewer.teamData.unregisterTeam(player);
+                    viewer.teamData.registerTeam(
+                            player,
+                            player.sortingData.getShortTeamName(),
+                            nameTags.getPrefixCache().get(player.teamData.prefix.getFormat(viewer)),
+                            nameTags.getSuffixCache().get(player.teamData.suffix.getFormat(viewer)),
+                            player.teamData.getTeamVisibility(viewer) ? Scoreboard.NameVisibility.ALWAYS : Scoreboard.NameVisibility.NEVER,
+                            player.teamData.getCollisionRule() ? Scoreboard.CollisionRule.ALWAYS : Scoreboard.CollisionRule.NEVER,
                             Collections.singletonList(player.getNickname()),
                             nameTags.getTeamOptions(),
-                            EnumChatFormat.lastColorsOf(prefix)
+                            nameTags.getLastColorCache().get(player.teamData.prefix.getFormat(viewer)).getLastStyle().toEnumChatFormat()
                     );
                 }
-            if (belowname != null) {
-                int value = belowname.getValue(player);
-                for (TabPlayer viewer : TAB.getInstance().getOnlinePlayers()) {
-                    belowname.setScore(viewer, player, value, player.getProperty(belowname.getFANCY_FORMAT_PROPERTY()).get());
-                }
-            }
-            if (yellownumber != null) {
-                int value = yellownumber.getValueNumber(player);
-                for (TabPlayer viewer : TAB.getInstance().getOnlinePlayers())
-                    yellownumber.setScore(viewer, player, value, player.getProperty(yellownumber.getPROPERTY_VALUE_FANCY()).get());
-            }
-        });
+            if (belowname != null) belowname.processNicknameChange(player);
+            if (yellownumber != null) yellownumber.processNicknameChange(player);
+        }, getFeatureName(), CpuUsageCategory.NICK_PLUGIN_COMPATIBILITY));
     }
 
-    private void processNameChange(RedisPlayer player) {
-        TAB.getInstance().getCPUManager().runMeasuredTask(featureName, TabConstants.CpuUsageCategory.NICK_PLUGIN_COMPATIBILITY, () -> {
-            if (redisTeams != null) {
-                String teamName = redisTeams.getTeamNames().get(player);
-                for (TabPlayer viewer : TAB.getInstance().getOnlinePlayers()) {
-                    viewer.getScoreboard().unregisterTeam(teamName);
-                    viewer.getScoreboard().registerTeam(
+    private void processNameChange(ProxyPlayer player) {
+        CpuManager cpu = TAB.getInstance().getCpu();
+        cpu.getProcessingThread().execute(new TimedCaughtTask(cpu, () -> {
+            if (nameTags != null && player.getNametag() != null) {
+                String teamName = player.getNametag().getResolvedTeamName();
+                for (TabPlayer viewer : nameTags.getOnlinePlayers().getPlayers()) {
+                    viewer.teamData.unregisterTeam(player);
+                    viewer.teamData.registerTeam(
+                            player,
                             teamName,
-                            redisTeams.getPrefixes().get(player),
-                            redisTeams.getSuffixes().get(player),
-                            redisTeams.getNameVisibilities().get(player),
+                            player.getNametag().getFeature().getPrefixCache().get(player.getNametag().getPrefix()),
+                            player.getNametag().getFeature().getSuffixCache().get(player.getNametag().getSuffix()),
+                            player.getNametag().getNameVisibility(),
                             Scoreboard.CollisionRule.ALWAYS,
                             Collections.singletonList(player.getNickname()),
-                            redisTeams.getNameTags().getTeamOptions(),
-                            EnumChatFormat.lastColorsOf(redisTeams.getPrefixes().get(player))
+                            nameTags.getTeamOptions(),
+                            player.getNametag().getFeature().getLastColorCache().get(player.getNametag().getPrefix()).getLastStyle().toEnumChatFormat()
                     );
                 }
             }
-            if (redisBelowName != null) {
-                for (TabPlayer all : TAB.getInstance().getOnlinePlayers()) {
+            if (belowname != null && player.getBelowname() != null) {
+                for (TabPlayer all : belowname.getOnlinePlayers().getPlayers()) {
                     all.getScoreboard().setScore(
                             BelowName.OBJECTIVE_NAME,
                             player.getNickname(),
-                            redisBelowName.getValues().get(player),
+                            player.getBelowname().getValue(),
                             null, // Unused by this objective slot
-                            TabComponent.optimized(redisBelowName.getFancyValues().get(player))
+                            player.getBelowname().getFeature().getCache().get(player.getBelowname().getFancyValue())
                     );
                 }
             }
-            if (redisYellowNumber != null) {
-                for (TabPlayer all : TAB.getInstance().getOnlinePlayers()) {
+            if (yellownumber != null && player.getPlayerlist() != null) {
+                for (TabPlayer all : yellownumber.getOnlinePlayers().getPlayers()) {
                     all.getScoreboard().setScore(
                             YellowNumber.OBJECTIVE_NAME,
                             player.getNickname(),
-                            redisYellowNumber.getValues().get(player),
+                            player.getPlayerlist().getValue(),
                             null, // Unused by this objective slot
-                            TabComponent.optimized(redisYellowNumber.getFancyValues().get(player))
+                            player.getPlayerlist().getFeature().getCache().get(player.getPlayerlist().getFancyValue())
                     );
                 }
             }
-        });
+        }, getFeatureName(), CpuUsageCategory.NICK_PLUGIN_COMPATIBILITY));
+    }
+
+    @NotNull
+    @Override
+    public String getFeatureName() {
+        return "Nick compatibility";
     }
 }

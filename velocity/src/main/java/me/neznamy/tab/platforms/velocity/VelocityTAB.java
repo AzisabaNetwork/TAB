@@ -4,12 +4,14 @@ import com.google.inject.Inject;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.event.proxy.ProxyShutdownEvent;
+import com.velocitypowered.api.plugin.Dependency;
 import com.velocitypowered.api.plugin.Plugin;
 import com.velocitypowered.api.plugin.annotation.DataDirectory;
 import com.velocitypowered.api.proxy.ProxyServer;
 import lombok.Getter;
+import me.neznamy.tab.shared.ProjectVariables;
 import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.TabConstants;
+import me.neznamy.tab.shared.util.ReflectionUtils;
 import org.bstats.velocity.Metrics;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
@@ -20,12 +22,16 @@ import java.nio.file.Path;
  * Main class for Velocity.
  */
 @Plugin(
-        id = TabConstants.PLUGIN_ID,
-        name = TabConstants.PLUGIN_NAME,
-        version = TabConstants.PLUGIN_VERSION,
-        description = TabConstants.PLUGIN_DESCRIPTION,
-        url = TabConstants.PLUGIN_WEBSITE,
-        authors = TabConstants.PLUGIN_AUTHOR
+        id = ProjectVariables.PLUGIN_ID,
+        name = ProjectVariables.PLUGIN_NAME,
+        version = ProjectVariables.PLUGIN_VERSION,
+        description = ProjectVariables.PLUGIN_DESCRIPTION,
+        url = ProjectVariables.PLUGIN_WEBSITE,
+        authors = ProjectVariables.PLUGIN_AUTHOR,
+        dependencies = {
+                @Dependency(id = "velocity-scoreboard-api", optional = true),
+                @Dependency(id = "miniplaceholders", optional = true)
+        }
 )
 @Getter
 public class VelocityTAB {
@@ -50,7 +56,13 @@ public class VelocityTAB {
      */
     @Subscribe
     public void onProxyInitialization(@Nullable ProxyInitializeEvent event) {
-        TAB.create(new VelocityPlatform(this));
+        if (ReflectionUtils.classExists("com.velocitypowered.proxy.connection.player.bossbar.BossBarManager")) {
+            TAB.create(new VelocityPlatform(this));
+        } else {
+            logger.error("====================================================================================================");
+            logger.error("The plugin requires Velocity build #546 (released on October 17th, 2025) and up to work.");
+            logger.error("====================================================================================================");
+        }
     }
     
     /**
@@ -62,6 +74,7 @@ public class VelocityTAB {
      */
     @Subscribe
     public void onProxyShutdown(@Nullable ProxyShutdownEvent event) {
+        if (TAB.getInstance() == null) return;
         // Fix race condition as Velocity calls DisconnectEvent for each player before this event
         TAB.getInstance().getCPUManager().runTask(() -> TAB.getInstance().unload());
     }

@@ -1,20 +1,18 @@
 package me.neznamy.tab.shared;
 
 import lombok.Getter;
-import me.neznamy.tab.shared.features.types.Refreshable;
-import me.neznamy.tab.shared.features.types.TabFeature;
+import me.neznamy.tab.shared.cpu.TimedCaughtTask;
 import me.neznamy.tab.shared.platform.TabPlayer;
+import me.neznamy.tab.shared.task.GroupRefreshTask;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.Arrays;
-import java.util.List;
 import java.util.function.Function;
 
 /**
  * Permission group manager retrieving groups from permission plugin
  */
 @Getter
-public class GroupManager extends TabFeature implements Refreshable {
+public class GroupManager {
 
     /** Permission plugin's name */
     @NotNull private final String permissionPlugin;
@@ -22,14 +20,8 @@ public class GroupManager extends TabFeature implements Refreshable {
     /** Group retrieve function */
     @NotNull private final Function<TabPlayer, String> groupFunction;
 
-    /** If enabled, groups are assigned via permissions instead of permission plugin */
-    private final boolean groupsByPermissions = config().getBoolean("assign-groups-by-permissions", false);
-
-    /** List of group permissions to iterate through if {@link #groupsByPermissions} is {@code true} */
-    private final List<String> primaryGroupFindingList = config().getStringList("primary-group-finding-list", Arrays.asList("Owner", "Admin", "Helper", "default"));
-
-    private final String featureName = "Permission group refreshing";
-    private final String refreshDisplayName = "Processing group change";
+    /** Function for retrieving player's group */
+    private final Function<TabPlayer, String> detectGroup = TAB.getInstance().getConfiguration().getConfig().isGroupsByPermissions() ? this::getByPermission : this::getByPrimary;
 
     /**
      * Constructs new instance with given permission plugin and registers group placeholder.
@@ -42,9 +34,8 @@ public class GroupManager extends TabFeature implements Refreshable {
     public GroupManager(@NotNull String permissionPlugin, @NotNull Function<TabPlayer, String> groupFunction) {
         this.permissionPlugin = permissionPlugin;
         this.groupFunction = groupFunction;
-        TAB.getInstance().getPlaceholderManager().registerPlayerPlaceholder(TabConstants.Placeholder.GROUP, 1000,
-                p -> detectPermissionGroup((TabPlayer) p));
-        addUsedPlaceholder(TabConstants.Placeholder.GROUP);
+        TAB.getInstance().getCpu().getGroupRefreshingThread().repeatTask(new TimedCaughtTask(TAB.getInstance().getCpu(), new GroupRefreshTask(detectGroup),
+                "Permission group refreshing", "Periodic task"), TAB.getInstance().getConfiguration().getConfig().getPermissionRefreshInterval());
     }
 
     /**
@@ -54,8 +45,9 @@ public class GroupManager extends TabFeature implements Refreshable {
      *          Player to detect permission group of
      * @return  Detected permission group
      */
-    public @NotNull String detectPermissionGroup(@NotNull TabPlayer player) {
-        return groupsByPermissions ? getByPermission(player) : getByPrimary(player);
+    @NotNull
+    public String detectPermissionGroup(@NotNull TabPlayer player) {
+        return detectGroup.apply(player);
     }
 
     /**
@@ -86,17 +78,13 @@ public class GroupManager extends TabFeature implements Refreshable {
      * @return  Highest permission group player has permission for
      *          or {@link TabConstants#NO_GROUP} if player does not have any
      */
-    private @NotNull String getByPermission(@NotNull TabPlayer player) {
-        for (String group : primaryGroupFindingList) {
+    @NotNull
+    private String getByPermission(@NotNull TabPlayer player) {
+        for (String group : TAB.getInstance().getConfiguration().getConfig().getPrimaryGroupFindingList()) {
             if (player.hasPermission(TabConstants.Permission.GROUP_PREFIX + group)) {
                 return group;
             }
         }
         return TabConstants.NO_GROUP;
-    }
-
-    @Override
-    public void refresh(@NotNull TabPlayer refreshed, boolean force) {
-        refreshed.setGroup(TAB.getInstance().getPlaceholderManager().getPlaceholder(TabConstants.Placeholder.GROUP).getLastValue(refreshed));
     }
 }

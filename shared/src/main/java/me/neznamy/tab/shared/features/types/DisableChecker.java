@@ -1,27 +1,24 @@
 package me.neznamy.tab.shared.features.types;
 
-import lombok.Getter;
+import me.neznamy.tab.shared.TAB;
 import me.neznamy.tab.shared.TabConstants;
+import me.neznamy.tab.shared.cpu.TimedCaughtTask;
 import me.neznamy.tab.shared.placeholders.conditions.Condition;
 import me.neznamy.tab.shared.platform.TabPlayer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Collections;
-import java.util.Set;
-import java.util.WeakHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 
 /**
  * Class checking if disable-condition of each feature is met or not.
  */
-public class DisableChecker extends TabFeature implements Refreshable {
+public class DisableChecker extends RefreshableFeature {
 
-    @Getter
-    private final String featureName;
-
-    @Getter
-    private final String refreshDisplayName = "Refreshing disable condition";
+    @NotNull
+    private final TabFeature feature;
 
     @Nullable
     private final Condition disableCondition;
@@ -29,60 +26,52 @@ public class DisableChecker extends TabFeature implements Refreshable {
     @NotNull
     private final BiConsumer<TabPlayer, Boolean> action;
 
-    /** Players with the feature currently disabled */
     @NotNull
-    private final Set<TabPlayer> disabledPlayers = Collections.newSetFromMap(new WeakHashMap<>());
+    private final Function<TabPlayer, AtomicBoolean> field;
 
     /**
      * Constructs new instance with given parameters.
      *
-     * @param   featureName
-     *          Name of feature this condition is for
+     * @param   feature
+     *          Feature this condition is for
      * @param   disableCondition
      *          Configured condition for disabling the feature
      * @param   action
      *          Action to take on condition change
+     * @param   field
+     *          Function that returns field storing disable status
      */
-    public DisableChecker(@NotNull String featureName, @Nullable Condition disableCondition, @NotNull BiConsumer<TabPlayer, Boolean> action) {
-        this.featureName = featureName;
+    public DisableChecker(@NotNull TabFeature feature, @Nullable Condition disableCondition,
+                          @NotNull BiConsumer<TabPlayer, Boolean> action, @NotNull Function<TabPlayer, AtomicBoolean> field) {
+        this.feature = feature;
         this.disableCondition = disableCondition;
         this.action = action;
-        if (disableCondition != null) addUsedPlaceholder(TabConstants.Placeholder.condition(disableCondition.getName()));
+        this.field = field;
+        if (disableCondition != null) addUsedPlaceholder(disableCondition.getPlaceholderIdentifier());
+    }
+
+    @NotNull
+    @Override
+    public String getRefreshDisplayName() {
+        return TabConstants.CpuUsageCategory.DISABLE_CONDITION_CHANGE;
     }
 
     @Override
     public void refresh(@NotNull TabPlayer refreshed, boolean force) {
         if (disableCondition == null) return;
-        boolean disabledNow = disableCondition.isMet(refreshed);
-        if (disabledNow == disabledPlayers.contains(refreshed)) return; // Condition result did not change, only placeholders inside
-        if (disabledNow) {
-            disabledPlayers.add(refreshed);
+        Runnable r = () -> {
+            boolean disabledNow = disableCondition.isMet(refreshed);
+            AtomicBoolean value = field.apply(refreshed);
+            if (disabledNow == value.get()) return; // Condition result did not change, only placeholders inside
+            value.set(disabledNow);
+            action.accept(refreshed, disabledNow);
+        };
+        if (feature instanceof CustomThreaded) {
+            ((CustomThreaded) feature).getCustomThread().execute(new TimedCaughtTask(TAB.getInstance().getCpu(), r,
+                    feature.getFeatureName(), TabConstants.CpuUsageCategory.DISABLE_CONDITION_CHANGE));
         } else {
-            disabledPlayers.remove(refreshed);
+            r.run();
         }
-        action.accept(refreshed, disabledNow);
-    }
-
-    /**
-     * Returns {@code true} if the feature is disabled for specified player, {@code false} if not
-     *
-     * @param   p
-     *          Player to check
-     * @return  {@code true} if player is disabled,
-     *          {@code false} if not
-     */
-    public boolean isDisabledPlayer(@NotNull TabPlayer p) {
-        return disabledPlayers.contains(p);
-    }
-
-    /**
-     * Adds specified player into set of disabled players
-     *
-     * @param   p
-     *          Player to add
-     */
-    public void addDisabledPlayer(@NotNull TabPlayer p) {
-        disabledPlayers.add(p);
     }
 
     /**
@@ -95,5 +84,11 @@ public class DisableChecker extends TabFeature implements Refreshable {
      */
     public boolean isDisableConditionMet(TabPlayer p) {
         return disableCondition != null && disableCondition.isMet(p);
+    }
+
+    @NotNull
+    @Override
+    public String getFeatureName() {
+        return feature.getFeatureName();
     }
 }

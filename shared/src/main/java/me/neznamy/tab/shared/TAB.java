@@ -3,24 +3,28 @@ package me.neznamy.tab.shared;
 import lombok.Getter;
 import lombok.Setter;
 import me.neznamy.tab.api.TabAPI;
+import me.neznamy.tab.api.belowname.BelowNameManager;
 import me.neznamy.tab.api.bossbar.BossBarManager;
-import me.neznamy.tab.api.tablist.SortingManager;
-import me.neznamy.tab.api.tablist.layout.LayoutManager;
+import me.neznamy.tab.api.playerlistobjective.PlayerListObjectiveManager;
 import me.neznamy.tab.api.scoreboard.ScoreboardManager;
 import me.neznamy.tab.api.tablist.HeaderFooterManager;
+import me.neznamy.tab.api.tablist.SortingManager;
 import me.neznamy.tab.api.tablist.TabListFormatManager;
-import me.neznamy.tab.shared.chat.EnumChatFormat;
-import me.neznamy.tab.shared.chat.SimpleComponent;
-import me.neznamy.tab.shared.config.helper.ConfigHelper;
-import me.neznamy.tab.shared.cpu.CpuManager;
-import me.neznamy.tab.shared.features.nametags.NameTag;
-import me.neznamy.tab.shared.platform.Platform;
+import me.neznamy.tab.api.tablist.layout.LayoutManager;
+import me.neznamy.tab.shared.chat.TabTextColor;
+import me.neznamy.tab.shared.chat.component.TabTextComponent;
 import me.neznamy.tab.shared.command.DisabledCommand;
 import me.neznamy.tab.shared.command.TabCommand;
 import me.neznamy.tab.shared.config.Configs;
+import me.neznamy.tab.shared.config.helper.ConfigHelper;
+import me.neznamy.tab.shared.cpu.CpuManager;
+import me.neznamy.tab.shared.data.DataManager;
 import me.neznamy.tab.shared.event.EventBusImpl;
 import me.neznamy.tab.shared.event.impl.TabLoadEventImpl;
 import me.neznamy.tab.shared.features.PlaceholderManagerImpl;
+import me.neznamy.tab.shared.features.nametags.NameTag;
+import me.neznamy.tab.shared.platform.Platform;
+import me.neznamy.tab.shared.platform.TabListEntryTracker;
 import me.neznamy.tab.shared.platform.TabPlayer;
 import me.neznamy.tab.shared.proxy.ProxyPlatform;
 import org.jetbrains.annotations.NotNull;
@@ -28,6 +32,7 @@ import org.jetbrains.annotations.Nullable;
 import org.yaml.snakeyaml.error.YAMLException;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -44,6 +49,12 @@ public class TAB extends TabAPI {
 
     /** Player data storage */
     private final Map<UUID, TabPlayer> data = new ConcurrentHashMap<>();
+
+    /** TabList entry trackers for each player, to preserve on reload */
+    private final Map<UUID, TabListEntryTracker> tablistTrackers = new ConcurrentHashMap<>();
+
+    /** Players by their exact username */
+    private final Map<String, TabPlayer> playersByName = new ConcurrentHashMap<>();
 
     /** Players by their TabList UUID for faster lookup */
     private final Map<UUID, TabPlayer> playersByTabListId = new ConcurrentHashMap<>();
@@ -86,6 +97,9 @@ public class TAB extends TabAPI {
     /** Placeholder manager for fast access */
     private PlaceholderManagerImpl placeholderManager;
 
+    /** Group manager for getting groups of players */
+    private GroupManager groupManager;
+
     /** Plugin's configuration files and values storage */
     private Configs configuration;
 
@@ -103,6 +117,9 @@ public class TAB extends TabAPI {
 
     /** Helper for detecting misconfiguration in configs and send it to user */
     private final ConfigHelper configHelper = new ConfigHelper();
+
+    /** Data manager for storing servers and worlds */
+    private DataManager dataManager;
 
     /**
      * Creates new instance using given platform and loads it
@@ -141,6 +158,17 @@ public class TAB extends TabAPI {
     }
 
     /**
+     * Check if the provided TabList UUID is registered as connected player.
+     *
+     * @param   tabListId
+     *          TabList id of player
+     * @return  true if player is connected, false otherwise.
+     */
+    public boolean isPlayerConnected(UUID tabListId) {
+        return playersByTabListId.containsKey(tabListId);
+    }
+
+    /**
      * Returns player by TabList UUID. This is required due to Velocity
      * as player uuid and TabList uuid do not match there at some circumstances
      *
@@ -165,29 +193,34 @@ public class TAB extends TabAPI {
         try {
             long time = System.currentTimeMillis();
             cpu = new CpuManager();
+            dataManager = new DataManager();
             configuration = new Configs();
             featureManager = new FeatureManager();
-            placeholderManager = new PlaceholderManagerImpl(cpu);
+            placeholderManager = new PlaceholderManagerImpl(cpu, configuration.getConfig().getRefresh());
             featureManager.registerFeature(TabConstants.Feature.PLACEHOLDER_MANAGER, placeholderManager);
-            featureManager.registerFeature(TabConstants.Feature.GROUP_MANAGER, platform.detectPermissionPlugin());
+            groupManager = platform.detectPermissionPlugin();
             platform.registerPlaceholders();
             featureManager.loadFeaturesFromConfig();
+            pluginDisabled = false;
             platform.loadPlayers();
             command = new TabCommand();
             featureManager.load();
             for (TabPlayer p : onlinePlayers) p.markAsLoaded(false);
             if (eventBus != null) eventBus.fire(TabLoadEventImpl.getInstance());
-            pluginDisabled = false;
             cpu.enable();
-            configHelper.startup().checkErrorLog();
             configHelper.startup().printWarnCount();
-            platform.logInfo(new SimpleComponent(EnumChatFormat.GREEN + "Enabled in " + (System.currentTimeMillis()-time) + "ms"));
+            platform.logInfo(new TabTextComponent("Enabled in " + (System.currentTimeMillis()-time) + "ms", TabTextColor.GREEN));
             return configuration.getMessages().getReloadSuccess();
         } catch (YAMLException e) {
-            platform.logWarn(new SimpleComponent(EnumChatFormat.RED + "Did not enable due to a broken configuration file."));
+            platform.logWarn(new TabTextComponent("Did not enable due to a broken configuration file.", TabTextColor.RED));
             kill();
             return (configuration == null ? "&4Failed to reload, file %file% has broken syntax. Check console for more info."
                     : configuration.getMessages().getReloadFailBrokenFile()).replace("%file%", brokenFile);
+        } catch (IOException e) {
+            platform.logWarn(new TabTextComponent("Fatal IO error occurred while enabling: " +
+                    e.getClass().getSimpleName() + ": " + e.getMessage(), TabTextColor.RED));
+            kill();
+            return "&cFailed to enable due to an IO error. Check console for more info.";
         } catch (Throwable e) {
             errorManager.criticalError("Failed to enable. Did you just invent a new way to break the plugin by misconfiguring it?", e);
             kill();
@@ -205,7 +238,7 @@ public class TAB extends TabAPI {
             long time = System.currentTimeMillis();
             if (configuration.getMysql() != null) configuration.getMysql().closeConnection();
             featureManager.unload();
-            platform.logInfo(new SimpleComponent(EnumChatFormat.GREEN + "Disabled in " + (System.currentTimeMillis()-time) + "ms"));
+            platform.logInfo(new TabTextComponent("Disabled in " + (System.currentTimeMillis()-time) + "ms", TabTextColor.GREEN));
         } catch (Throwable e) {
             errorManager.criticalError("Failed to disable", e);
         }
@@ -218,9 +251,24 @@ public class TAB extends TabAPI {
     private void kill() {
         pluginDisabled = true;
         data.clear();
+        playersByName.clear();
         playersByTabListId.clear();
         onlinePlayers = new TabPlayer[0];
         cpu.cancelAllTasks();
+    }
+
+    /**
+     * Adds TabList entry tracker for specified player to preserve
+     * it on plugin reload.
+     *
+     * @param   player
+     *          Player UUID
+     * @param   tracker
+     *          TabList entry tracker
+     */
+    public void addTablistTracker(@NotNull UUID player, @NotNull TabListEntryTracker tracker) {
+        tracker.inject();
+        tablistTrackers.put(player, tracker);
     }
 
     /**
@@ -231,6 +279,7 @@ public class TAB extends TabAPI {
      */
     public void addPlayer(@NotNull TabPlayer player) {
         data.put(player.getUniqueId(), player);
+        playersByName.put(player.getName(), player);
         playersByTabListId.put(player.getTablistId(), player);
         onlinePlayers = data.values().toArray(new TabPlayer[0]);
     }
@@ -243,17 +292,10 @@ public class TAB extends TabAPI {
      */
     public void removePlayer(@NotNull TabPlayer player) {
         data.remove(player.getUniqueId());
+        playersByName.remove(player.getName());
         playersByTabListId.remove(player.getTablistId());
         onlinePlayers = data.values().toArray(new TabPlayer[0]);
-    }
-
-    /**
-     * Returns TAB's group manager used to refresh player groups from other plugins
-     *
-     * @return  group manager instance
-     */
-    public @NotNull GroupManager getGroupManager() {
-        return featureManager.getFeature(TabConstants.Feature.GROUP_MANAGER);
+        tablistTrackers.remove(player.getUniqueId()); // Player left, it is safe to remove their tracker
     }
 
     /**
@@ -276,17 +318,23 @@ public class TAB extends TabAPI {
     }
 
     @Override
+    public @Nullable BelowNameManager getBelowNameManager() {
+        return featureManager.getFeature(TabConstants.Feature.BELOW_NAME);
+    }
+
+    @Override
+    public @Nullable PlayerListObjectiveManager getPlayerListObjectiveManager() {
+        return featureManager.getFeature(TabConstants.Feature.YELLOW_NUMBER);
+    }
+
+    @Override
     public @Nullable NameTag getNameTagManager() {
-        if (featureManager.isFeatureEnabled(TabConstants.Feature.NAME_TAGS)) return featureManager.getFeature(TabConstants.Feature.NAME_TAGS);
-        return featureManager.getFeature(TabConstants.Feature.UNLIMITED_NAME_TAGS);
+        return featureManager.getFeature(TabConstants.Feature.NAME_TAGS);
     }
 
     @Override
     public @Nullable TabPlayer getPlayer(@NotNull String name) {
-        for (TabPlayer p : data.values()) {
-            if (p.getName().equalsIgnoreCase(name)) return p;
-        }
-        return null;
+        return playersByName.get(name);
     }
 
     @Override
@@ -322,7 +370,7 @@ public class TAB extends TabAPI {
      *          Message to send
      */
     public void debug(@NotNull String message) {
-        if (configuration != null && configuration.isDebugMode())
-            platform.logInfo(new SimpleComponent(EnumChatFormat.BLUE + "[DEBUG] " + message));
+        if (configuration != null && configuration.getConfig().isDebugMode())
+            platform.logInfo(new TabTextComponent("[DEBUG] " + message, TabTextColor.BLUE));
     }
 }

@@ -1,13 +1,13 @@
 package me.neznamy.tab.api.bossbar;
 
-import java.util.List;
-import java.util.Map;
-
 import lombok.NonNull;
 import me.neznamy.tab.api.TabAPI;
 import me.neznamy.tab.api.TabPlayer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
+import java.util.List;
+import java.util.Map;
 
 /**
  * An interface allowing work with BossBars such as creating, sending
@@ -79,6 +79,28 @@ public interface BossBarManager {
     @NotNull Map<String, BossBar> getRegisteredBossBars();
 
     /**
+     * Removes BossBar with specified name from the manager, making it no longer available.
+     * If BossBar was displayed to any players, it is removed.
+     *
+     * @param   name
+     *          Name of registered BossBar to remove
+     * @throws  IllegalArgumentException
+     *          if no BossBar with specified name exists
+     */
+    void removeBossBar(@NonNull String name);
+
+    /**
+     * Removes BossBar from the manager, making it no longer available.
+     * If BossBar was displayed to any players, it is removed.
+     *
+     * @param   bossBar
+     *          BossBar to remove
+     * @throws  IllegalArgumentException
+     *          if specified BossBar is not registered
+     */
+    void removeBossBar(@NonNull BossBar bossBar);
+
+    /**
      * Toggles BossBar for this player and sends toggle message if {@code sendToggleMessage} is true.
      * 
      * @param   player
@@ -117,14 +139,14 @@ public interface BossBarManager {
     void setBossBarVisible(@NonNull TabPlayer player, boolean visible, boolean sendToggleMessage);
 
     /**
-     * Temporarily displays registered BossBar to player for specified amount of time in milliseconds.
+     * Temporarily displays registered BossBar to player for specified amount of time in seconds.
      *
      * @param   player
      *          Player to show BossBar to
      * @param   bossBar
      *          Name of registered BossBar to show
      * @param   duration
-     *          In milliseconds for how long should BossBar be displayed
+     *          In seconds for how long should BossBar be displayed
      * @throws  IllegalArgumentException
      *          if no BossBar with specified name exists
      * @see     #announceBossBar(String, int)
@@ -133,12 +155,12 @@ public interface BossBarManager {
     void sendBossBarTemporarily(@NonNull TabPlayer player, @NonNull String bossBar, int duration);
 
     /**
-     * Temporarily displays registered BossBar to all players for specified amount of time in milliseconds.
+     * Temporarily displays registered BossBar to all players for specified amount of time in seconds.
      *
      * @param   bossBar
      *          Name of registered BossBar to show
      * @param   duration
-     *          In milliseconds for how long should BossBar be displayed
+     *          In seconds for how long should BossBar be displayed
      * @throws  IllegalArgumentException
      *          if no BossBar with specified name exists
      * @see     #sendBossBarTemporarily(TabPlayer, String, int)

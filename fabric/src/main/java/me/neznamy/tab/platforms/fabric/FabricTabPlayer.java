@@ -1,39 +1,18 @@
 package me.neznamy.tab.platforms.fabric;
 
-import com.mojang.authlib.properties.Property;
-import lombok.Getter;
-import lombok.SneakyThrows;
+import me.neznamy.tab.platforms.fabric.hook.PermissionsAPIHook;
 import me.neznamy.tab.shared.backend.BackendTabPlayer;
-import me.neznamy.tab.shared.backend.entityview.EntityView;
-import me.neznamy.tab.shared.chat.TabComponent;
-import me.neznamy.tab.shared.platform.Scoreboard;
-import me.neznamy.tab.shared.platform.TabList;
-import me.neznamy.tab.shared.platform.BossBar;
-import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
-import net.minecraft.network.protocol.Packet;
+import me.neznamy.tab.shared.chat.component.TabComponent;
+import net.minecraft.SharedConstants;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.stats.Stats;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
-
-import java.util.Collection;
 
 /**
  * TabPlayer implementation for Fabric.
  */
-@Getter
 public class FabricTabPlayer extends BackendTabPlayer {
-
-    @NotNull
-    private final Scoreboard<FabricTabPlayer> scoreboard = new FabricScoreboard(this);
-
-    @NotNull
-    private final TabList tabList = new FabricTabList(this);
-
-    @NotNull
-    private final BossBar bossBar = new FabricBossBar(this);
-
-    @NotNull
-    private final EntityView entityView = new FabricEntityView(this);
 
     /**
      * Constructs new instance with given parameters.
@@ -44,24 +23,23 @@ public class FabricTabPlayer extends BackendTabPlayer {
      *          Platform's player object
      */
     public FabricTabPlayer(@NotNull FabricPlatform platform, @NotNull ServerPlayer player) {
-        super(platform, player, player.getUUID(), player.getGameProfile().getName(),
-                FabricMultiVersion.getLevelName.apply(FabricMultiVersion.getLevel.apply(player)), platform.getServerVersion().getNetworkId());
+        super(platform, player, player.getUUID(), player.getGameProfile().name(),
+                FabricTAB.getLevelName(player.level()), SharedConstants.getProtocolVersion());
     }
 
     @Override
     public boolean hasPermission(@NotNull String permission) {
-        return getPlatform().hasPermission(getPlayer().createCommandSourceStack(), permission);
+        return PermissionsAPIHook.hasPermission(getPlayer(), permission);
     }
 
     @Override
     public int getPing() {
-        return FabricMultiVersion.getPing.apply(getPlayer());
+        return getPlayer().connection.latency();
     }
 
     @Override
-    @SneakyThrows
     public void sendMessage(@NotNull TabComponent message) {
-        FabricMultiVersion.sendMessage.accept(getPlayer(), getPlatform().toComponent(message, getVersion()));
+        getPlayer().sendSystemMessage(message.convert());
     }
 
     @Override
@@ -75,22 +53,9 @@ public class FabricTabPlayer extends BackendTabPlayer {
     }
 
     @Override
-    @Nullable
-    public TabList.Skin getSkin() {
-        Collection<Property> properties = getPlayer().getGameProfile().getProperties().get(TabList.TEXTURES_PROPERTY);
-        if (properties.isEmpty()) return null; // Offline mode
-        return FabricMultiVersion.propertyToSkin.apply(properties.iterator().next());
-    }
-
-    @Override
     @NotNull
     public ServerPlayer getPlayer() {
         return (ServerPlayer) player;
-    }
-
-    @Override
-    public boolean isOnline() {
-        return PlayerLookup.all(getPlatform().getServer()).contains(getPlayer());
     }
 
     @Override
@@ -99,8 +64,18 @@ public class FabricTabPlayer extends BackendTabPlayer {
     }
 
     @Override
-    public boolean isVanished() {
+    public void setBelowNameDistance(double distance) {
+        getPlayer().getAttribute(Attributes.BELOW_NAME_DISTANCE).setBaseValue(distance);
+    }
+
+    @Override
+    public boolean isVanished0() {
         return false;
+    }
+
+    @Override
+    public int getDeaths() {
+        return getPlayer().getStats().getValue(Stats.CUSTOM.get(Stats.DEATHS));
     }
 
     @Override
@@ -116,16 +91,6 @@ public class FabricTabPlayer extends BackendTabPlayer {
     @Override
     @NotNull
     public String getDisplayName() {
-        return getPlayer().getGameProfile().getName(); // Will make it work properly if someone asks
-    }
-
-    /**
-     * Sends packet to the player
-     *
-     * @param   packet
-     *          Packet to send
-     */
-    public void sendPacket(@NotNull Packet<?> packet) {
-        getPlayer().connection.send(packet);
+        return getPlayer().getGameProfile().name(); // Will make it work properly if someone asks
     }
 }

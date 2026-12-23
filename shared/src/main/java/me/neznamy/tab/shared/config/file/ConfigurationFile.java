@@ -4,6 +4,7 @@ import lombok.Getter;
 import lombok.NonNull;
 import lombok.Setter;
 import me.neznamy.tab.shared.TAB;
+import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -17,17 +18,18 @@ import java.util.Map.Entry;
 /**
  * Abstract class for configuration file
  */
+@Getter
 @SuppressWarnings("unchecked")
 public abstract class ConfigurationFile {
 
-    /** Comments on top of the file */
-    protected List<String> header;
-
     /** Configuration file content */
-    @Getter @Setter protected Map<String, Object> values;
+    @Setter
+    @NotNull
+    protected Map<Object, Object> values;
 
     /** File to use */
-    @Getter protected final File file;
+    @NotNull
+    protected final File file;
 
     /**
      * Constructs new instance and attempts to load specified configuration file.
@@ -51,7 +53,6 @@ public abstract class ConfigurationFile {
             if (source == null) throw new IllegalStateException("File does not exist and source is null");
             Files.copy(source, file.toPath());
         }
-        detectHeader();
     }
 
     /**
@@ -70,7 +71,9 @@ public abstract class ConfigurationFile {
      *          Value to be inserted and returned if option is not present
      * @return  value from configuration file
      */
+    @Nullable
     public Object getObject(@NonNull String path, @Nullable Object defaultValue) {
+        if (path.isEmpty()) return values;
         Object value = values;
         for (String section : path.contains(".") ? path.split("\\.") : new String[] {path}) {
             if (!(value instanceof Map)) {
@@ -95,14 +98,23 @@ public abstract class ConfigurationFile {
      *          Path to the option with sections separated with "{@code .}"
      * @return  value from configuration file or null if not present
      */
+    @Nullable
     public Object getObject(@NonNull String path) {
         return getObject(path, null);
     }
 
-    public Object getObject(String[] path) {
+    /**
+     * Returns element with specified path. If nothing is found, {@code null} is returned.
+     *
+     * @param   path
+     *          Path as an array of map keys
+     * @return  Value at specified path
+     */
+    @Nullable
+    public Object getObject(@NonNull String[] path) {
         Object value = values;
         for (String section : path) {
-            if (section == null || !(value instanceof Map)) {
+            if (!(value instanceof Map)) {
                 return null;
             }
             value = getIgnoreCase((Map<Object, Object>) value, section);
@@ -120,23 +132,17 @@ public abstract class ConfigurationFile {
      *          case-insensitive key name
      * @return  map value from case-insensitive key
      */
+    @Nullable
     private Object getIgnoreCase(@NonNull Map<Object, Object> map, @NonNull String key) {
-        for (Entry<Object, Object> entry : map.entrySet()) {
-            if (entry.getKey().toString().equalsIgnoreCase(key)) return entry.getValue();
+        try {
+            for (Entry<Object, Object> entry : map.entrySet()) {
+                if (entry.getKey().toString().equalsIgnoreCase(key)) return entry.getValue();
+            }
+            return map.get(key);
+        } catch (ConcurrentModificationException e) {
+            // Map modified by another thread during iteration (such as running /tab group or /tab player)
+            return getIgnoreCase(map, key);
         }
-        return map.get(key);
-    }
-
-    /**
-     * Returns config option with specified path as {@code String}. Returns {@code null} if
-     * option is not present.
-     *
-     * @param   path
-     *          Path to the option with sections separated with "{@code .}"
-     * @return  value from file or null if not present
-     */
-    public String getString(@NonNull String path) {
-        return getString(path, null);
     }
 
     /**
@@ -150,22 +156,11 @@ public abstract class ConfigurationFile {
      *          Value to be inserted and returned if option is not present
      * @return  value from configuration file as {@code String}
      */
+    @Contract("_, !null -> !null")
     public String getString(@NonNull String path, @Nullable String defaultValue) {
         Object value = getObject(path, defaultValue);
         if (value == null) return defaultValue;
         return String.valueOf(value);
-    }
-
-    /**
-     * Returns config option with specified path as {@code List<String>}. Returns {@code null} if
-     * option is not present.
-     *
-     * @param   path
-     *          Path to the option with sections separated with "{@code .}"
-     * @return  value from file or null if not present
-     */
-    public List<String> getStringList(@NonNull String path) {
-        return getStringList(path, null);
     }
 
     /**
@@ -179,6 +174,7 @@ public abstract class ConfigurationFile {
      *          Value to be inserted and returned if option is not present
      * @return  value from configuration file as {@code List<String>}
      */
+    @Contract("_, !null -> !null")
     public List<String> getStringList(@NonNull String path, @Nullable List<String> defaultValue) {
         Object value = getObject(path, defaultValue);
         if (value == null) return defaultValue;
@@ -193,18 +189,6 @@ public abstract class ConfigurationFile {
     }
 
     /**
-     * Returns config option with specified path as {@code Integer}. Returns {@code null} if
-     * option is not present.
-     *
-     * @param   path
-     *          Path to the option with sections separated with "{@code .}"
-     * @return  value from file or null if not present
-     */
-    public Integer getInt(@NonNull String path) {
-        return getInt(path, null);
-    }
-
-    /**
      * Returns config option with specified path as {@code Integer}. If the option is not present
      * and {@code defaultValue} is not {@code null}, value is inserted, {@link #save()} called
      * and {@code defaultValue} returned.
@@ -215,6 +199,7 @@ public abstract class ConfigurationFile {
      *          Value to be inserted and returned if option is not present
      * @return  value from configuration file as {@code Integer}
      */
+    @Contract("_, !null -> !null")
     public Integer getInt(@NonNull String path, @Nullable Integer defaultValue) {
         Object value = getObject(path, defaultValue);
         if (value == null) return defaultValue;
@@ -243,35 +228,18 @@ public abstract class ConfigurationFile {
     }
 
     /**
-     * Returns config option with specified path as {@code Double}. If the option is not present
-     * and {@code defaultValue} is not {@code null}, value is inserted, {@link #save()} called
-     * and {@code defaultValue} returned.
-     *
-     * @param   path
-     *          Path to the option with sections separated with "{@code .}"
-     * @param   defaultValue
-     *          Value to be inserted and returned if option is not present
-     * @return  value from configuration file as {@code Double}
-     */
-    public Double getDouble(@NonNull String path, double defaultValue) {
-        Object value = getObject(path, defaultValue);
-        if (value == null) return defaultValue;
-        try {
-            return Double.parseDouble(value.toString());
-        } catch (NumberFormatException e) {
-            return defaultValue;
-        }
-    }
-
-    /**
      * Returns config option with specified path as {@code Map<K, V>}. If the option
      * is not present or value is not a {@code Map}, new empty {@code Map} is returned.
      *
      * @param   path
      *          Path to the option with sections separated with "{@code .}"
      * @return  value from configuration file as {@code Map<K, V>}
+     * @param   <K>
+     *          Map key type
+     * @param   <V>
+     *          Map value type
      */
-    public @NotNull <K, V> Map<K, V> getConfigurationSection(@NonNull String path) {
+    public @NotNull <K, V> Map<K, V> getMap(@NonNull String path) {
         if (path.isEmpty()) return (Map<K, V>) values;
         Object value = getObject(path, null);
         if (value instanceof Map) {
@@ -318,14 +286,15 @@ public abstract class ConfigurationFile {
      *          Value to save
      * @return  the first argument to allow chaining
      */
-    private Map<String, Object> set(@NonNull Map<String, Object> map, @NonNull String path, @Nullable Object value) {
+    @NotNull
+    private Map<Object, Object> set(@NonNull Map<Object, Object> map, @NonNull String path, @Nullable Object value) {
         if (path.contains(".")) {
             String keyWord = getRealKey(map, path.split("\\.")[0]);
             Object subMap = map.get(keyWord);
             if (!(subMap instanceof Map)) {
                 subMap = new LinkedHashMap<>();
             }
-            map.put(keyWord, set((Map<String, Object>) subMap, path.substring(keyWord.length()+1), value));
+            map.put(keyWord, set((Map<Object, Object>) subMap, path.substring(keyWord.length()+1), value));
         } else {
             if (value == null) {
                 map.remove(getRealKey(map, path));
@@ -346,45 +315,12 @@ public abstract class ConfigurationFile {
      *          Key to find
      * @return  The real key name
      */
+    @NotNull
     private String getRealKey(@NonNull Map<?, ?> map, @NonNull String key) {
         for (Object mapKey : map.keySet()) {
             if (mapKey.toString().equalsIgnoreCase(key)) return mapKey.toString();
         }
         return key;
-    }
-
-    /**
-     * Detects header of a file (first lines of file starting with #).
-     *
-     * @throws  IOException
-     *          if I/O operation fails
-     */
-    private void detectHeader() throws IOException {
-        header = new ArrayList<>();
-        for (String line : Files.readAllLines(file.toPath())) {
-            if (line.startsWith("#")) {
-                header.add(line);
-            } else {
-                break;
-            }
-        }
-    }
-
-    /**
-     * Inserts header back into file. This is required after calling {@link #save()}, because
-     * it destroys the header.
-     *
-     * @throws  IOException
-     *          if I/O operation fails
-     */
-    public void fixHeader() throws IOException {
-        if (header == null) return;
-        List<String> content = new ArrayList<>(header);
-        content.addAll(Files.readAllLines(file.toPath()));
-        Files.delete(file.toPath());
-        if (file.createNewFile()) {
-            Files.write(file.toPath(), content);
-        }
     }
 
     /**
@@ -394,9 +330,14 @@ public abstract class ConfigurationFile {
      *          Map key
      * @param   value
      *          Value to insert if missing
+     * @return  {@code true} if value was set, {@code false} if key already exists
      */
-    public void setIfMissing(@NotNull String key, @NotNull String value) {
-        if (!hasConfigOption(key)) set(key, value);
+    public boolean setIfMissing(@NonNull String key, @NonNull Object value) {
+        if (!hasConfigOption(key)) {
+            set(key, value);
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -407,11 +348,42 @@ public abstract class ConfigurationFile {
      *          Key to remove
      * @return  {@code true} if option was present and removed, {@code false} if not.
      */
-    public boolean removeOption(@NotNull String key) {
+    public boolean removeOption(@NonNull String key) {
         if (hasConfigOption(key)) {
             set(key, null);
             return true;
         }
         return false;
+    }
+
+    /**
+     * Renames an option from old path to new path. Returns {@code true} if option was renamed,
+     * {@code false} if the option was renamed previously already.
+     *
+     * @param   oldPath
+     *          Old path to the option
+     * @param   newPath
+     *          New path to the option
+     * @return  {@code true} if option was renamed successfully, {@code false} if not.
+     */
+    public boolean rename(@NonNull String oldPath, @NonNull String newPath) {
+        if (hasConfigOption(oldPath)) {
+            set(newPath, getObject(oldPath));
+            set(oldPath, null);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Returns configuration section with given path.
+     *
+     * @param   path
+     *          Path to get configuration section from
+     * @return  Configuration section from given path
+     */
+    @NotNull
+    public ConfigurationSection getConfigurationSection(@NonNull String path) {
+        return new ConfigurationSection(file.getName(), path, getMap(path));
     }
 }

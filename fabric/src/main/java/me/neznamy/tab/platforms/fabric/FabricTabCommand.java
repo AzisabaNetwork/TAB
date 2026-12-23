@@ -1,69 +1,40 @@
 package me.neznamy.tab.platforms.fabric;
 
-import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.StringArgumentType;
-import com.mojang.brigadier.context.CommandContext;
-import com.mojang.brigadier.suggestion.Suggestions;
-import com.mojang.brigadier.suggestion.SuggestionsBuilder;
-import com.mojang.brigadier.tree.ArgumentCommandNode;
-import com.mojang.brigadier.tree.LiteralCommandNode;
+import me.neznamy.tab.platforms.fabric.hook.PermissionsAPIHook;
 import me.neznamy.tab.shared.TAB;
 import me.neznamy.tab.shared.TabConstants;
-import me.neznamy.tab.shared.chat.TabComponent;
+import me.neznamy.tab.shared.chat.component.TabComponent;
 import me.neznamy.tab.shared.platform.TabPlayer;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.Commands;
+import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.server.level.ServerPlayer;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.Arrays;
-import java.util.concurrent.CompletableFuture;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * Command handler for plugin's command for Fabric.
  */
-public class FabricTabCommand {
+public class FabricTabCommand extends FabricCommand {
 
     /**
-     * Handles command register request from server and registers own command.
+     * Constructs new instance with given command name.
      *
-     * @param   dispatcher
-     *          Dispatcher to register command to
+     * @param   commandName
+     *         Command name
      */
-    public void onRegisterCommands(@NotNull CommandDispatcher<CommandSourceStack> dispatcher) {
-        LiteralCommandNode<CommandSourceStack> command = Commands.literal(TabConstants.COMMAND_BACKEND)
-                .executes(context -> executeCommand(context.getSource(), new String[0]))
-                .build();
-        ArgumentCommandNode<CommandSourceStack, String> args = Commands.argument("args", StringArgumentType.greedyString())
-                .suggests((context, builder) -> getSuggestions(context.getSource(), getArguments(context), builder))
-                .executes(context -> executeCommand(context.getSource(), getArguments(context)))
-                .build();
-        command.addChild(args);
-        dispatcher.getRoot().addChild(command);
+    public FabricTabCommand(@NotNull String commandName) {
+        super(commandName);
     }
 
-    @NotNull
-    private String[] getArguments(@NotNull CommandContext<CommandSourceStack> context) {
-        String input = context.getInput();
-        int firstSpace = input.indexOf(' ');
-        if (firstSpace == -1) return new String[0];
-        String rawArgs = input.substring(firstSpace + 1);
-        String[] args = rawArgs.split(" ");
-        if (rawArgs.endsWith(" ")) {
-            args = Arrays.copyOf(args, args.length+1);
-            args[args.length-1] = "";
-        }
-        return args;
-    }
-
-    @SuppressWarnings("SameReturnValue") // Unused by plugin
-    private int executeCommand(@NotNull CommandSourceStack source, @NotNull String[] args) {
-        FabricPlatform platform = (FabricPlatform) TAB.getInstance().getPlatform();
+    @Override
+    public int execute(@NotNull CommandSourceStack source, @NotNull String[] args) {
         if (TAB.getInstance().isPluginDisabled()) {
-            boolean hasReloadPermission = platform.hasPermission(source, TabConstants.Permission.COMMAND_RELOAD);
-            boolean hasAdminPermission = platform.hasPermission(source, TabConstants.Permission.COMMAND_ALL);
-            for (String message : TAB.getInstance().getDisabledCommand().execute(args, hasReloadPermission, hasAdminPermission)) {
-                FabricMultiVersion.sendMessage2.accept(source, platform.toComponent(
-                        TabComponent.optimized(message), platform.getServerVersion()));
+            boolean hasReloadPermission = source.getEntity() == null || PermissionsAPIHook.hasPermission((ServerPlayer) source.getEntity(), TabConstants.Permission.COMMAND_RELOAD);
+            boolean hasAdminPermission = source.getEntity() == null || PermissionsAPIHook.hasPermission((ServerPlayer) source.getEntity(), TabConstants.Permission.COMMAND_ALL);
+            for (TabComponent message : TAB.getInstance().getDisabledCommand().execute(args, hasReloadPermission, hasAdminPermission)) {
+                source.sendSystemMessage(message.convert());
             }
         } else {
             if (source.getEntity() == null) {
@@ -77,22 +48,13 @@ public class FabricTabCommand {
     }
 
     @NotNull
-    private CompletableFuture<Suggestions> getSuggestions(@NotNull CommandSourceStack source, @NotNull String[] args,
-                                                          @NotNull SuggestionsBuilder builder) {
+    @Override
+    public List<String> complete(@NotNull SuggestionContext sender, @NotNull String[] args) {
         TabPlayer player = null;
-        if (source.getEntity() != null) {
-            player = TAB.getInstance().getPlayer(source.getEntity().getUUID());
-            if (player == null) return Suggestions.empty();
+        if (sender.entity() != null) {
+            player = TAB.getInstance().getPlayer(sender.entity().getUUID());
+            if (player == null) return Collections.emptyList();
         }
-
-        SuggestionsBuilder newBuilder = builder;
-        int lastSpace = newBuilder.getRemaining().lastIndexOf(' ');
-        if (lastSpace != -1) {
-            newBuilder = newBuilder.createOffset(lastSpace + 1 + newBuilder.getStart());
-        }
-        for (String suggestion : TAB.getInstance().getCommand().complete(player, args)) {
-            newBuilder.suggest(suggestion);
-        }
-        return newBuilder.buildFuture();
+        return TAB.getInstance().getCommand().complete(player, args);
     }
 }

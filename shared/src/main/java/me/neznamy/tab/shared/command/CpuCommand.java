@@ -1,18 +1,17 @@
 package me.neznamy.tab.shared.command;
 
-import java.text.DecimalFormat;
-import java.util.Map;
-import java.util.Map.Entry;
-
-import me.neznamy.tab.shared.chat.SimpleComponent;
-import me.neznamy.tab.shared.cpu.CpuReport;
-import me.neznamy.tab.shared.platform.TabPlayer;
-import me.neznamy.tab.shared.chat.EnumChatFormat;
 import me.neznamy.tab.api.placeholder.Placeholder;
 import me.neznamy.tab.shared.TAB;
 import me.neznamy.tab.shared.TabConstants;
+import me.neznamy.tab.shared.chat.component.TabComponent;
+import me.neznamy.tab.shared.cpu.CpuReport;
+import me.neznamy.tab.shared.platform.TabPlayer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
+import java.text.DecimalFormat;
+import java.util.Map;
+import java.util.Map.Entry;
 
 /**
  * Handler for "/tab cpu" subcommand
@@ -65,33 +64,32 @@ public class CpuCommand extends SubCommand {
         int printCounter = 0;
         for (Entry<String, Float> entry : map.entrySet()) {
             if (printCounter++ == 5) break;
-            String refresh = "";
             Placeholder p = TAB.getInstance().getPlaceholderManager().getPlaceholder(entry.getKey());
-            if (p.getRefresh() != -1) refresh = " &8(" + p.getRefresh() + ")&7";
+            Integer configuredRefresh = TAB.getInstance().getPlaceholderManager().getConfiguration().getRefreshIntervals().get(entry.getKey());
+            String refresh = String.format(" %s (%d)&7", configuredRefresh == null ? "&8" : "&3", p.getRefresh());
             String colorized = entry.getKey().startsWith("%sync:") ? "&c" + decimal3.format(entry.getValue()) : colorize(decimal3.format(entry.getValue()), 1, 0.3f);
             sendMessage(sender, String.format("&8&l%s &7%s - %s%%", LINE_CHAR, entry.getKey() + refresh, colorized));
         }
     }
 
-    public void sendToConsole(@NotNull Map<String, Map<String, Float>> features) {
-        TAB.getInstance().getPlatform().logInfo(new SimpleComponent(EnumChatFormat.color("&8&l" + LINE_CHAR + " &6Features:")));
+    private void sendToConsole(@NotNull Map<String, Map<String, Float>> features) {
+        TAB.getInstance().getPlatform().logInfo(TabComponent.fromColoredText("&8&l" + LINE_CHAR + " &6Features:"));
         for (Entry<String, Map<String, Float>> entry : features.entrySet()) {
-            TAB.getInstance().getPlatform().logInfo(new SimpleComponent(EnumChatFormat.color(
+            TAB.getInstance().getPlatform().logInfo(TabComponent.fromColoredText(
                     String.format("&8&l%s &7%s &7(%s%%&7):", LINE_CHAR, entry.getKey(),
-                            colorize(decimal3.format(entry.getValue().values().stream().mapToDouble(Float::floatValue).sum()), 5, 1)))));
+                            colorize(decimal3.format(entry.getValue().values().stream().mapToDouble(Float::floatValue).sum()), 5, 1))));
             for (Entry<String, Float> type : entry.getValue().entrySet()) {
-                TAB.getInstance().getPlatform().logInfo(new SimpleComponent(EnumChatFormat.color(
-                        String.format("&8&l%s     &7%s - %s%%", LINE_CHAR, type.getKey(), colorize(decimal3.format(type.getValue()), 5, 1)))));
+                TAB.getInstance().getPlatform().logInfo(TabComponent.fromColoredText(
+                        String.format("&8&l%s     &7%s - %s%%", LINE_CHAR, type.getKey(), colorize(decimal3.format(type.getValue()), 5, 1))));
             }
         }
     }
 
-    public void sendToPlayer(@NotNull TabPlayer sender, @NotNull Map<String, Map<String, Float>> features) {
+    private void sendToPlayer(@NotNull TabPlayer sender, @NotNull Map<String, Map<String, Float>> features) {
         sendMessage(sender, "&8&l" + LINE_CHAR + " &6Features (execute from console for more info):");
         for (Entry<String, Map<String, Float>> entry : features.entrySet()) {
             double featureTotal = entry.getValue().values().stream().mapToDouble(Float::floatValue).sum();
-            String core = String.format("&8&l%s &7%s &7(%s%%&7):", LINE_CHAR, entry.getKey(), colorize(decimal3.format(featureTotal), 5, 1));
-            sender.sendMessage(new SimpleComponent(EnumChatFormat.color(core)));
+            sender.sendMessage(String.format("&8&l%s &7%s &7(%s%%&7):", LINE_CHAR, entry.getKey(), colorize(decimal3.format(featureTotal), 5, 1)));
         }
     }
 

@@ -1,87 +1,92 @@
 package me.neznamy.tab.platforms.velocity;
 
-import com.velocitypowered.api.proxy.player.ChatSession;
+import com.velocitypowered.api.network.ProtocolVersion;
 import com.velocitypowered.api.proxy.player.TabListEntry;
 import com.velocitypowered.api.util.GameProfile;
-import lombok.RequiredArgsConstructor;
+import com.velocitypowered.proxy.protocol.packet.LegacyPlayerListItemPacket;
+import com.velocitypowered.proxy.protocol.packet.UpsertPlayerInfoPacket;
+import com.velocitypowered.proxy.protocol.packet.chat.ComponentHolder;
+import lombok.NonNull;
 import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.chat.TabComponent;
-import me.neznamy.tab.shared.hook.AdventureHook;
-import me.neznamy.tab.shared.platform.TabList;
+import me.neznamy.tab.shared.chat.component.TabComponent;
+import me.neznamy.tab.shared.features.layout.LayoutManagerImpl;
 import me.neznamy.tab.shared.platform.TabPlayer;
-import net.kyori.adventure.text.Component;
+import me.neznamy.tab.shared.platform.decorators.TrackedTabList;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
 
 /**
- * TabList implementation for Velocity using its API.
+ * TabList implementation for Velocity using its API where possible + packet interception.
  */
-@SuppressWarnings("deprecation")
-@RequiredArgsConstructor
-public class VelocityTabList implements TabList {
+public class VelocityTabList extends TrackedTabList<VelocityTabPlayer> {
 
-    /** Player this TabList belongs to */
-    @NotNull private final VelocityTabPlayer player;
-
-    /** Expected names based on configuration, saving to restore them if another plugin overrides them */
-    private final Map<TabPlayer, Component> expectedDisplayNames = new WeakHashMap<>();
+    private static final int ADD_PLAYER = 0;
+    private static final int UPDATE_GAMEMODE = 1;
+    private static final int UPDATE_LATENCY = 2;
+    private static final int UPDATE_DISPLAY_NAME = 3;
+    private static final int REMOVE_PLAYER = 4;
+    
+    /**
+     * Constructs new instance.
+     *
+     * @param   player
+     *          Player this tablist will belong to
+     */
+    public VelocityTabList(@NotNull VelocityTabPlayer player) {
+        super(player);
+    }
 
     @Override
-    public void removeEntry(@NotNull UUID entry) {
+    public void removeEntry(@NonNull UUID entry) {
         player.getPlayer().getTabList().removeEntry(entry);
     }
 
-    /**
-     * <a href="https://github.com/PaperMC/Velocity/blob/b0862d2d16c4ba7560d3f24c824d78793ac3d9e0/proxy/src/main/java/com/velocitypowered/proxy/tablist/VelocityTabListLegacy.java#L129-L133">VelocityTabListLegacy</a>
-     * You are supposed to be overriding
-     * {@link com.velocitypowered.api.proxy.player.TabList#buildEntry(GameProfile, Component, int, int, ChatSession, boolean)},
-     * not the outdated {@link com.velocitypowered.api.proxy.player.TabList#buildEntry(GameProfile, Component, int, int)},
-     * because {@link TabListEntry.Builder#build()} calls that method. Manually removing the
-     * entry and adding it again to avoid this bug.
-     */
     @Override
-    public void updateDisplayName(@NotNull UUID entry, @Nullable TabComponent displayName) {
-        player.getPlayer().getTabList().getEntry(entry).ifPresent(e -> {
-            if (player.getVersion().getMinorVersion() >= 8) {
-                Component component = displayName == null ? null : AdventureHook.toAdventureComponent(displayName, player.getVersion());
-                e.setDisplayName(component);
-                setExpectedDisplayName(entry, component);
-            } else {
-                String username = e.getProfile().getName();
-                removeEntry(entry);
-                addEntry(new Entry(entry, username, null, 0, 0, displayName));
-            }
-        });
+    public void updateDisplayName0(@NonNull UUID entry, @Nullable TabComponent displayName) {
+        player.getPlayer().getTabList().getEntry(entry).ifPresent(e -> e.setDisplayName(displayName == null ? null : displayName.toAdventure()));
     }
 
     @Override
-    public void updateLatency(@NotNull UUID entry, int latency) {
+    public void updateLatency(@NonNull UUID entry, int latency) {
         player.getPlayer().getTabList().getEntry(entry).ifPresent(e -> e.setLatency(latency));
     }
 
     @Override
-    public void updateGameMode(@NotNull UUID entry, int gameMode) {
+    public void updateGameMode(@NonNull UUID entry, int gameMode) {
         player.getPlayer().getTabList().getEntry(entry).ifPresent(e -> e.setGameMode(gameMode));
     }
 
     @Override
-    public void addEntry(@NotNull Entry entry) {
-        Component displayName = entry.getDisplayName() == null ? null : AdventureHook.toAdventureComponent(entry.getDisplayName(), player.getVersion());
+    public void updateListed(@NonNull UUID entry, boolean listed) {
+        player.getPlayer().getTabList().getEntry(entry).ifPresent(e -> e.setListed(listed));
+    }
+
+    @Override
+    public void updateListOrder(@NonNull UUID entry, int listOrder) {
+        player.getPlayer().getTabList().getEntry(entry).ifPresent(e -> e.setListOrder(listOrder));
+    }
+
+    @Override
+    public void updateHat(@NonNull UUID entry, boolean showHat) {
+        player.getPlayer().getTabList().getEntry(entry).ifPresent(e -> e.setShowHat(showHat));
+    }
+
+    @Override
+    public void addEntry0(@NonNull Entry entry) {
+        GameProfile profile = new GameProfile(entry.getUniqueId(), entry.getName(), entry.getSkin() == null ? Collections.emptyList() : Collections.singletonList(
+                        new GameProfile.Property(TEXTURES_PROPERTY, entry.getSkin().getValue(), Objects.requireNonNull(entry.getSkin().getSignature()))));
         TabListEntry e = TabListEntry.builder()
                 .tabList(player.getPlayer().getTabList())
-                .profile(new GameProfile(
-                        entry.getUniqueId(),
-                        entry.getName(),
-                        entry.getSkin() == null ? Collections.emptyList() : Collections.singletonList(
-                                new GameProfile.Property(TEXTURES_PROPERTY, entry.getSkin().getValue(), Objects.requireNonNull(entry.getSkin().getSignature())))
-                ))
+                .profile(profile)
+                .displayName(entry.getDisplayName() == null ? null : entry.getDisplayName().toAdventure())
                 .latency(entry.getLatency())
                 .gameMode(entry.getGameMode())
-                .displayName(displayName)
+                .listed(entry.isListed())
+                .listOrder(entry.getListOrder())
+                .showHat(entry.isShowHat())
                 .build();
-        setExpectedDisplayName(entry.getUniqueId(), displayName);
 
         // Remove entry because:
         // #1 - If player is 1.8 - 1.19.2, KeyedVelocityTabList#addEntry will throw IllegalArgumentException
@@ -92,36 +97,94 @@ public class VelocityTabList implements TabList {
         removeEntry(entry.getUniqueId());
 
         player.getPlayer().getTabList().addEntry(e);
+    }
 
-        if (player.getVersion().getMinorVersion() == 8) {
-            // Compensation for 1.8.0 client sided bug
-            updateDisplayName(entry.getUniqueId(), entry.getDisplayName());
+    @Override
+    public void setPlayerListHeaderFooter0(@NonNull TabComponent header, @NonNull TabComponent footer) {
+        player.getPlayer().sendPlayerListHeaderAndFooter(header.toAdventure(), footer.toAdventure());
+    }
+
+    @Override
+    public boolean containsEntry(@NonNull UUID entry) {
+        return player.getPlayer().getTabList().containsEntry(entry);
+    }
+
+    @Override
+    @Nullable
+    public Skin getSkin() {
+        List<GameProfile.Property> properties = player.getPlayer().getGameProfile().getProperties();
+        if (properties.isEmpty()) return null; //Offline mode
+        for (GameProfile.Property property : properties) {
+            if (property.getName().equals(TEXTURES_PROPERTY)) {
+                return new Skin(property.getValue(), property.getSignature());
+            }
         }
+        return null;
     }
 
     @Override
-    public void setPlayerListHeaderFooter(@NotNull TabComponent header, @NotNull TabComponent footer) {
-        player.getPlayer().sendPlayerListHeaderAndFooter(
-                AdventureHook.toAdventureComponent(header, player.getVersion()),
-                AdventureHook.toAdventureComponent(footer, player.getVersion())
-        );
-    }
-
-    @Override
-    public void checkDisplayNames() {
-        for (TabPlayer target : TAB.getInstance().getOnlinePlayers()) {
-            player.getPlayer().getTabList().getEntry(target.getUniqueId()).ifPresent(entry -> {
-                Component expectedComponent = expectedDisplayNames.get(target);
-                if (expectedComponent != null && entry.getDisplayNameComponent().orElse(null) != expectedComponent) {
-                    displayNameWrong(entry.getProfile().getName(), player);
-                    entry.setDisplayName(expectedComponent);
+    @NotNull
+    public Object onPacketSend(@NonNull Object packet) {
+        if (packet instanceof LegacyPlayerListItemPacket listItem) {
+            for (LegacyPlayerListItemPacket.Item item : listItem.getItems()) {
+                if (listItem.getAction() == UPDATE_DISPLAY_NAME || listItem.getAction() == ADD_PLAYER) {
+                    TabComponent forcedDisplayName = getForcedDisplayNames().get(item.getUuid());
+                    if (forcedDisplayName != null) item.setDisplayName(forcedDisplayName.toAdventure());
                 }
-            });
+                if (listItem.getAction() == UPDATE_GAMEMODE || listItem.getAction() == ADD_PLAYER) {
+                    if (getBlockedSpectators().contains(item.getUuid()) && item.getGameMode() == 3) {
+                        item.setGameMode(0);
+                    }
+                }
+                if (listItem.getAction() == UPDATE_LATENCY || listItem.getAction() == ADD_PLAYER) {
+                    if (getForcedLatency() != null) {
+                        item.setLatency(getForcedLatency());
+                    }
+                }
+                if (listItem.getAction() == ADD_PLAYER) {
+                    TAB.getInstance().getFeatureManager().onEntryAdd(player, item.getUuid(), item.getName());
+                }
+            }
+        } else if (packet instanceof UpsertPlayerInfoPacket update) {
+            for (UpsertPlayerInfoPacket.Entry item : update.getEntries()) {
+                if (update.getActions().contains(UpsertPlayerInfoPacket.Action.UPDATE_DISPLAY_NAME)) {
+                    TabComponent forcedDisplayName = getForcedDisplayNames().get(item.getProfileId());
+                    if (forcedDisplayName != null) {
+                        item.setDisplayName(new ComponentHolder(ProtocolVersion.getProtocolVersion(player.getVersionId()), forcedDisplayName.toAdventure()));
+                    }
+                }
+                if (update.getActions().contains(UpsertPlayerInfoPacket.Action.UPDATE_GAME_MODE)) {
+                    if (getBlockedSpectators().contains(item.getProfileId()) && item.getGameMode() == 3) {
+                        item.setGameMode(0);
+                    }
+                }
+                if (update.getActions().contains(UpsertPlayerInfoPacket.Action.UPDATE_LATENCY)) {
+                    if (getForcedLatency() != null) {
+                        item.setLatency(getForcedLatency());
+                    }
+                }
+                if (update.getActions().contains(UpsertPlayerInfoPacket.Action.UPDATE_LISTED)) {
+                    if (allPlayersHidden && !LayoutManagerImpl.UUIDS_SET.contains(item.getProfileId())) { // Filter out layout entries
+                        item.setListed(false);
+                    }
+                }
+                if (update.getActions().contains(UpsertPlayerInfoPacket.Action.ADD_PLAYER)) {
+                    TAB.getInstance().getFeatureManager().onEntryAdd(player, item.getProfileId(), item.getProfile().getName());
+                }
+            }
         }
+        return packet;
     }
 
-    private void setExpectedDisplayName(@NotNull UUID entry, @Nullable Component displayName) {
-        TabPlayer player = TAB.getInstance().getPlayerByTabListUUID(entry);
-        if (player != null) expectedDisplayNames.put(player, displayName);
+    @Override
+    @NotNull
+    public Collection<UUID> getEntries() {
+        return player.getPlayer().getTabList().getEntries().stream().map(e -> e.getProfile().getId()).toList();
+    }
+
+    @Override
+    public void updateGameMode(@NonNull TabPlayer target, int gameMode) {
+        // Override of parent function to skip contains check, because setter will check it too, to avoid double check.
+        updateGameMode(target.getTablistId(), gameMode);
     }
 }

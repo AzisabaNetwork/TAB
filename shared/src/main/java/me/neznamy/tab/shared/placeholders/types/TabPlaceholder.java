@@ -2,17 +2,19 @@ package me.neznamy.tab.shared.placeholders.types;
 
 import lombok.Getter;
 import lombok.NonNull;
-import me.neznamy.tab.shared.TabConstants;
-import me.neznamy.tab.shared.placeholders.PlaceholderReplacementPattern;
-import me.neznamy.tab.shared.platform.TabPlayer;
+import lombok.Setter;
 import me.neznamy.tab.api.placeholder.Placeholder;
 import me.neznamy.tab.shared.TAB;
+import me.neznamy.tab.shared.TabConstants;
+import me.neznamy.tab.shared.features.PlaceholderManagerImpl;
+import me.neznamy.tab.shared.placeholders.PlaceholderIdentifier;
+import me.neznamy.tab.shared.placeholders.PlaceholderReference;
+import me.neznamy.tab.shared.placeholders.PlaceholderReplacementPattern;
+import me.neznamy.tab.shared.platform.TabPlayer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -25,29 +27,25 @@ public abstract class TabPlaceholder implements Placeholder {
      * Internal constant used to detect if placeholder threw an error.
      * If so, placeholder's last known value is displayed.
      */
-    protected final String ERROR_VALUE = "ERROR";
+    protected final String ERROR_VALUE = "<ERROR>";
 
     /** Refresh interval of the placeholder */
     private final int refresh;
 
-    /** Placeholder's identifier including % */
+    /** Placeholder's identifier including % or <> */
     @NonNull protected final String identifier;
 
     /** Configured placeholder output replacements */
     @NonNull protected final PlaceholderReplacementPattern replacements;
 
-    /**
-     * List of placeholders using this placeholder as a nested placeholder,
-     * mutual tracking allows faster parent placeholder changes when a nested
-     * placeholder changed value.
-     */
-    protected final List<String> parents = new ArrayList<>();
+    @Setter
+    protected PlaceholderReference reference;
 
     /**
      * Constructs new instance with given parameters and loads placeholder output replacements
      *
      * @param   identifier
-     *          placeholder's identifier, must start and end with %
+     *          placeholder's identifier, must start and end with % or <>
      * @param   refresh
      *          refresh interval in milliseconds, must be divisible by {@link TabConstants.Placeholder#MINIMUM_REFRESH_INTERVAL}
      *          or equal to -1 to disable automatic refreshing
@@ -55,94 +53,74 @@ public abstract class TabPlaceholder implements Placeholder {
     protected TabPlaceholder(@NonNull String identifier, int refresh) {
         if (refresh % TabConstants.Placeholder.MINIMUM_REFRESH_INTERVAL != 0 && refresh != -1)
             throw new IllegalArgumentException("Refresh interval must be divisible by " + TabConstants.Placeholder.MINIMUM_REFRESH_INTERVAL);
-        if (!identifier.startsWith("%") || !identifier.endsWith("%"))
-            throw new IllegalArgumentException("Identifier must start and end with % (attempted to use \"" + identifier + "\")");
+        if (!PlaceholderIdentifier.isValid(identifier))
+            throw new IllegalArgumentException("Identifier must start and end with % or <> (attempted to use \"" + identifier + "\")");
         this.identifier = identifier;
         this.refresh = refresh;
-        Map<String, Map<Object, Object>> map = TAB.getInstance().getConfiguration().getConfig().getConfigurationSection("placeholder-output-replacements");
-        replacements = new PlaceholderReplacementPattern(identifier, map.getOrDefault(identifier, Collections.emptyMap()));
-        for (String nested : getNestedPlaceholders("")) {
-            TAB.getInstance().getPlaceholderManager().getPlaceholder(nested).addParent(identifier);
-        }
-        for (String nested : replacements.getNestedPlaceholders()) {
-            TAB.getInstance().getPlaceholderManager().getPlaceholder(nested).addParent(identifier);
-        }
+        Map<Object, Object> map = TAB.getInstance().getConfiguration().getConfig().getReplacements().getValues().get(identifier);
+        replacements = map == null ? PlaceholderReplacementPattern.EMPTY : PlaceholderReplacementPattern.create(identifier, map);
     }
 
     /**
-     * Replaces this placeholder in given string and returns output. If the entered string
-     * is equal to the placeholder identifier or does not contain the identifier at all,
-     * value is returned directly without calling {@code String#replace} for better performance.
+     * Parses the placeholder for defined player, applying all nested placeholders
+     * found in returned placeholder output as well as output replacements.
      *
-     * @param   string
-     *          string to replace this placeholder in
      * @param   player
-     *          player to set placeholder for
-     * @return  string with this placeholder replaced
+     *          player to parse placeholder for
+     * @return  parsed placeholder with all nested placeholders applied
      */
-    public String set(@NonNull String string, @Nullable TabPlayer player) {
-        return replace(string, identifier, setPlaceholders(getLastValue(player), player));
+    @NotNull
+    public String parse(@Nullable TabPlayer player) {
+        return evaluate(getLastReturnedValue(player), player);
     }
 
     /**
-     * Returns all nested placeholders in provided output. If no placeholders are detected,
-     * returns empty list.
+     * Evaluates given placeholder result string by applying all nested placeholders and output replacements for defined player.
      *
-     * @param   output
-     *          output to check
-     * @return  List of nested placeholders in provided output
+     * @param   returnedValue
+     *          placeholder result string to evaluate
+     * @param   player
+     *          player to parse placeholders for
+     * @return  evaluated string with all nested placeholders and output replacements applied
      */
-    public List<String> getNestedPlaceholders(@NonNull String output) {
-        return TAB.getInstance().getPlaceholderManager().detectPlaceholders(output);
-    }
-
-    /**
-     * An alternative for {@code String#replace} function with better performance.
-     * If the input string does not contain string to replace, it is returned immediately.
-     * If the input string is equal to text to replace, output is returned directly.
-     *
-     * @param   string
-     *          String to replace text in
-     * @param   original
-     *          Text to replace
-     * @param   replacement
-     *          Replacement text
-     * @return  Replaced text
-     */
-    private String replace(@NonNull String string, @NonNull String original, @NonNull String replacement) {
-        if (!string.contains(original)) return string;
-        if (string.equals(original)) return replacement;
-        return string.replace(original, replacement);
-    }
-
-    /**
-     * Applies all nested placeholders in output
-     *
-     * @param   text
-     *          replaced placeholder
-     * @param   p
-     *          player to replace for
-     * @return  text with replaced placeholders in output
-     */
-    protected @NotNull String setPlaceholders(@NonNull String text, @Nullable TabPlayer p) {
-        if (identifier.equals(text)) return text;
-        String replaced = text;
-        for (String s : getNestedPlaceholders(text)) {
-            if (s.equals(identifier) || (identifier.startsWith("%sync:") && ("%" + identifier.substring(6)).equals(s)) || s.startsWith("%rel_")) continue;
-            replaced = TAB.getInstance().getPlaceholderManager().getPlaceholder(s).set(replaced, p);
+    @NotNull
+    protected String evaluate(@NonNull String returnedValue, @Nullable TabPlayer player) {
+        String value = returnedValue;
+        if (value.contains("%") || value.contains("<")) {
+            value = setPlaceholders(value, player);
         }
-        return replaced;
+        value = replacements.findReplacement(value);
+        if (value.contains("%") || value.contains("<")) {
+            value = setPlaceholders(value, player);
+        }
+        return value;
     }
 
     /**
-     * Internal method used to mark placeholders as parents who use this placeholder
-     * inside their outputs for faster updates.
+     * Internal method to set placeholders in a given value for a player
      *
-     * @param   parent
-     *          parent placeholder using this placeholder in output
+     * @param   value
+     *          value to set placeholders in
+     * @param   player
+     *          player to parse placeholders for
+     * @return  value with placeholders set
      */
-    public void addParent(@NonNull String parent) {
-        if (!parents.contains(parent)) parents.add(parent);
+    @NotNull
+    protected String setPlaceholders(@NonNull String value, @Nullable TabPlayer player) {
+        String string = value;
+        if (identifier.equals(string)) return string; // Placeholder returned itself (probably invalid)
+
+        for (String s : PlaceholderManagerImpl.detectPlaceholders(string)) {
+            if (s.equals(identifier)) continue; // Prevent infinite loop when placeholder returns itself
+            if (PlaceholderIdentifier.isRelational(s)) continue; // Relational placeholders are handled separately
+            if ((identifier.startsWith("%sync:") && ("%" + identifier.substring(6)).equals(s))) continue; // Self, but as sync variant
+            PlaceholderReference nested = TAB.getInstance().getPlaceholderManager().getPlaceholderReference(s);
+            if (reference != null) {
+                nested.addParent(reference);
+            }
+            string = string.replace(s, nested.getHandle().parse(player));
+        }
+        return string;
     }
 
     /**
@@ -153,11 +131,11 @@ public abstract class TabPlaceholder implements Placeholder {
      *          Player to update placeholders for.
      */
     public void updateParents(@NonNull TabPlayer player) {
-        if (parents.isEmpty()) return;
-        for (String id : parents) {
-            TabPlaceholder pl = TAB.getInstance().getPlaceholderManager().getPlaceholder(id);
-            pl.updateFromNested(player);
-            pl.updateParents(player);
+        if (reference == null) return;
+        if (reference.getParents().isEmpty()) return;
+        for (PlaceholderReference pl : new ArrayList<>(reference.getParents())) {
+            pl.getHandle().updateFromNested(player);
+            pl.getHandle().updateParents(player);
         }
     }
 
@@ -177,6 +155,17 @@ public abstract class TabPlaceholder implements Placeholder {
      * @return  last known value for specified player
      */
     public abstract @NotNull String getLastValue(@Nullable TabPlayer player);
+
+    /**
+     * Returns the last returned value of the placeholder for the given player, without applying any replacements or nested placeholders.
+     * This is the last known raw result of the given placeholder function.
+     *
+     * @param   player
+     *          player to get value of
+     * @return  Last known raw value for specified player
+     */
+    @NotNull
+    public abstract String getLastReturnedValue(@Nullable TabPlayer player);
 
     /**
      * Returns last known value of defined player without refreshing it if not present.

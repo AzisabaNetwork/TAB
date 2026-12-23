@@ -1,16 +1,18 @@
 package me.neznamy.tab.shared.placeholders.types;
 
-import java.util.function.Supplier;
-
 import lombok.Getter;
 import lombok.NonNull;
-import me.neznamy.tab.shared.features.types.Refreshable;
-import me.neznamy.tab.shared.platform.TabPlayer;
 import me.neznamy.tab.api.placeholder.ServerPlaceholder;
 import me.neznamy.tab.shared.TAB;
 import me.neznamy.tab.shared.TabConstants;
+import me.neznamy.tab.shared.cpu.TimedCaughtTask;
+import me.neznamy.tab.shared.features.types.CustomThreaded;
+import me.neznamy.tab.shared.features.types.RefreshableFeature;
+import me.neznamy.tab.shared.platform.TabPlayer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
+import java.util.function.Supplier;
 
 /**
  * Implementation of ServerPlaceholder interface
@@ -18,12 +20,17 @@ import org.jetbrains.annotations.Nullable;
 public class ServerPlaceholderImpl extends TabPlaceholder implements ServerPlaceholder {
 
     /** Placeholder function returning fresh output on request */
-    private final Supplier<Object> supplier;
+    @NotNull
+    private final Supplier<String> supplier;
 
     /** Last known output of the placeholder */
     @Getter
     @NotNull
-    private String lastValue = identifier;
+    private String lastReturnedValue = identifier;
+
+    /** Last known value with all nested placeholders replaced and output replacements applied */
+    @NotNull
+    private String lastEvaluatedValue = identifier;
 
     /**
      * Constructs new instance with given parameters
@@ -36,7 +43,7 @@ public class ServerPlaceholderImpl extends TabPlaceholder implements ServerPlace
      * @param   supplier
      *          supplier returning fresh output on request
      */
-    public ServerPlaceholderImpl(@NonNull String identifier, int refresh, @NonNull Supplier<Object> supplier) {
+    public ServerPlaceholderImpl(@NonNull String identifier, int refresh, @NonNull Supplier<String> supplier) {
         super(identifier, refresh);
         if (identifier.startsWith("%rel_")) throw new IllegalArgumentException("\"rel_\" is reserved for relational placeholder identifiers");
         this.supplier = supplier;
@@ -49,27 +56,32 @@ public class ServerPlaceholderImpl extends TabPlaceholder implements ServerPlace
     }
 
     @Override
-    public void updateValue(@Nullable Object value) {
+    public void updateValue(@Nullable String value) {
         if (hasValueChanged(value)) {
-            for (Refreshable r : TAB.getInstance().getPlaceholderManager().getPlaceholderUsage(identifier)) {
+            for (RefreshableFeature r : reference.getUsedByFeatures()) {
                 for (TabPlayer all : TAB.getInstance().getOnlinePlayers()) {
-                    if (!all.isLoaded()) return; // Updated on join
-                    long startTime = System.nanoTime();
-                    r.refresh(all, false);
-                    TAB.getInstance().getCPUManager().addTime(r.getFeatureName(), r.getRefreshDisplayName(), System.nanoTime() - startTime);
+                    if (!all.isLoaded()) continue; // Updated on join
+                    TimedCaughtTask task = new TimedCaughtTask(TAB.getInstance().getCpu(), () -> r.refresh(all, false), r.getFeatureName(), r.getRefreshDisplayName());
+                    if (r instanceof CustomThreaded) {
+                        ((CustomThreaded) r).getCustomThread().execute(task);
+                    } else {
+                        task.run();
+                    }
                 }
             }
         }
     }
 
-    public boolean hasValueChanged(@Nullable Object value) {
-        String newValue = setPlaceholders(replacements.findReplacement(String.valueOf(value)), null);
+    public boolean hasValueChanged(@Nullable String returnedValue) {
+        if (returnedValue == null || returnedValue.equals(ERROR_VALUE)) return false;
+        lastReturnedValue = returnedValue;
+        String newEvaluatedValue = evaluate(returnedValue, null);
 
-        if (!ERROR_VALUE.equals(newValue) && !identifier.equals(newValue) && !lastValue.equals(newValue)) {
-            lastValue = newValue;
+        if (!lastEvaluatedValue.equals(newEvaluatedValue)) {
+            lastEvaluatedValue = newEvaluatedValue;
             for (TabPlayer player : TAB.getInstance().getOnlinePlayers()) {
                 updateParents(player);
-                TAB.getInstance().getPlaceholderManager().getTabExpansion().setPlaceholderValue(player, identifier, newValue);
+                player.expansionData.setPlaceholderValue(identifier, newEvaluatedValue);
             }
             return true;
         }
@@ -78,19 +90,25 @@ public class ServerPlaceholderImpl extends TabPlaceholder implements ServerPlace
 
     @Override
     public void updateFromNested(@NonNull TabPlayer unused) {
-        hasValueChanged(request());
+        updateValue(request());
     }
 
     @Override
     @NotNull
     public String getLastValue(@Nullable TabPlayer p) {
-        return lastValue;
+        return lastEvaluatedValue;
+    }
+
+    @Override
+    @NotNull
+    public String getLastReturnedValue(@Nullable TabPlayer player) {
+        return lastReturnedValue;
     }
 
     @Override
     @NotNull
     public String getLastValueSafe(@NotNull TabPlayer player) {
-        return identifier;
+        return lastEvaluatedValue;
     }
 
     /**
@@ -101,7 +119,7 @@ public class ServerPlaceholderImpl extends TabPlaceholder implements ServerPlace
      * @return  value placeholder returned or {@link #ERROR_VALUE} if it threw an error
      */
     @Nullable
-    public Object request() {
+    public String request() {
         long time = System.currentTimeMillis();
         try {
             return supplier.get();

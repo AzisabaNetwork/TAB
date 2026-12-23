@@ -4,14 +4,17 @@ import lombok.NonNull;
 import me.neznamy.tab.api.placeholder.PlayerPlaceholder;
 import me.neznamy.tab.shared.TAB;
 import me.neznamy.tab.shared.TabConstants;
-import me.neznamy.tab.shared.features.types.Refreshable;
+import me.neznamy.tab.shared.cpu.TimedCaughtTask;
+import me.neznamy.tab.shared.features.types.CustomThreaded;
+import me.neznamy.tab.shared.features.types.RefreshableFeature;
+import me.neznamy.tab.shared.placeholders.PlaceholderIdentifier;
 import me.neznamy.tab.shared.platform.TabPlayer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
-import java.util.WeakHashMap;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
@@ -20,10 +23,8 @@ import java.util.function.Function;
 public class PlayerPlaceholderImpl extends TabPlaceholder implements PlayerPlaceholder {
 
     /** Placeholder function returning fresh output on request */
-    @NonNull private final Function<me.neznamy.tab.api.TabPlayer, Object> function;
-
-    /** Last known values for each online player after applying replacements and nested placeholders */
-    private final Map<TabPlayer, String> lastValues = Collections.synchronizedMap(new WeakHashMap<>());
+    @NonNull
+    private final Function<me.neznamy.tab.api.TabPlayer, String> function;
 
     /**
      * Constructs new instance with given parameters
@@ -36,9 +37,9 @@ public class PlayerPlaceholderImpl extends TabPlaceholder implements PlayerPlace
      * @param   function
      *          refresh function which returns new up-to-date output on request
      */
-    public PlayerPlaceholderImpl(@NonNull String identifier, int refresh, @NonNull Function<me.neznamy.tab.api.TabPlayer, Object> function) {
+    public PlayerPlaceholderImpl(@NonNull String identifier, int refresh, @NonNull Function<me.neznamy.tab.api.TabPlayer, String> function) {
         super(identifier, refresh);
-        if (identifier.startsWith("%rel_")) throw new IllegalArgumentException("\"rel_\" is reserved for relational placeholder identifiers");
+        if (PlaceholderIdentifier.isRelational(identifier)) throw new IllegalArgumentException("\"rel_\" is reserved for relational placeholder identifiers");
         this.function = function;
     }
 
@@ -48,29 +49,70 @@ public class PlayerPlaceholderImpl extends TabPlaceholder implements PlayerPlace
     }
 
     @Override
-    public void updateValue(@NonNull me.neznamy.tab.api.TabPlayer player, @Nullable Object value) {
-        if (hasValueChanged((TabPlayer) player, value)) {
+    public void updateValue(@NonNull me.neznamy.tab.api.TabPlayer player, @Nullable String returnedValue) {
+        if (hasValueChanged((TabPlayer) player, returnedValue, true)) {
             if (!player.isLoaded()) return; // Updated on join
-            for (Refreshable r : TAB.getInstance().getPlaceholderManager().getPlaceholderUsage(identifier)) {
-                long startTime = System.nanoTime();
-                r.refresh((TabPlayer) player, false);
-                TAB.getInstance().getCPUManager().addTime(r.getFeatureName(), r.getRefreshDisplayName(), System.nanoTime() - startTime);
+            for (RefreshableFeature r : reference.getUsedByFeatures()) {
+                TimedCaughtTask task = new TimedCaughtTask(TAB.getInstance().getCpu(), () -> r.refresh((TabPlayer) player, false),
+                        r.getFeatureName(), r.getRefreshDisplayName());
+                if (r instanceof CustomThreaded) {
+                    ((CustomThreaded) r).getCustomThread().execute(task);
+                } else {
+                    task.run();
+                }
             }
         }
     }
 
-    public boolean hasValueChanged(@NotNull TabPlayer p, @Nullable Object value) {
-        if (value == null) return false; //bridge placeholders, they are updated using updateValue method
-        String newValue = replacements.findReplacement(setPlaceholders(String.valueOf(value), p));
-
-        //make invalid placeholders return identifier instead of nothing
-        if (identifier.equals(newValue) && !lastValues.containsKey(p)) {
-            lastValues.put(p, identifier);
+    /**
+     * Bulk-updates all listed placeholders for a player. The advantage of using this method is that
+     * {@link RefreshableFeature#refresh(TabPlayer, boolean)} is only called a single time instead of
+     * for every changed placeholder, causing inefficiency.
+     *
+     * @param   player
+     *          Player to update placeholders for
+     * @param   values
+     *          Map of placeholders and their new values
+     */
+    public static void bulkUpdateValues(@NotNull TabPlayer player, @NotNull Map<PlayerPlaceholderImpl, String> values) {
+        Set<RefreshableFeature> features = new HashSet<>();
+        for (Map.Entry<PlayerPlaceholderImpl, String> entry : values.entrySet()) {
+            if (entry.getKey().hasValueChanged(player, entry.getValue(), true)) {
+                features.addAll(entry.getKey().getReference().getUsedByFeatures());
+            }
         }
-        if (!lastValues.containsKey(p) || (!ERROR_VALUE.equals(newValue) && !identifier.equals(newValue) && !newValue.equals(lastValues.getOrDefault(p, null)))) {
-            lastValues.put(p, ERROR_VALUE.equals(newValue) ? identifier : newValue);
-            updateParents(p);
-            TAB.getInstance().getPlaceholderManager().getTabExpansion().setPlaceholderValue(p, identifier, newValue);
+        if (!player.isLoaded()) return;
+        for (RefreshableFeature r : features) {
+            TimedCaughtTask task = new TimedCaughtTask(TAB.getInstance().getCpu(), () -> r.refresh(player, false),
+                    r.getFeatureName(), r.getRefreshDisplayName());
+            if (r instanceof CustomThreaded) {
+                ((CustomThreaded) r).getCustomThread().execute(task);
+            } else {
+                task.run();
+            }
+        }
+    }
+
+    /**
+     * Updates placeholder value and returns {@code true} if value changed, {@code false} if not.
+     *
+     * @param   p
+     *          Player to update value for
+     * @param   returnedValue
+     *          New value returned by the placeholder function
+     * @param   updateParents
+     *          Whether parents should be updated or not
+     * @return  {@code true} if value changed, {@code false} if not
+     */
+    public boolean hasValueChanged(@NotNull TabPlayer p, @Nullable String returnedValue, boolean updateParents) {
+        if (returnedValue == null || returnedValue.equals(ERROR_VALUE)) return false;
+        p.lastPlaceholderReturnedValues.put(this, returnedValue);
+        String newEvaluatedValue = evaluate(returnedValue, p);
+        String lastEvaluatedValue = p.lastPlaceholderEvaluatedValues.put(this, newEvaluatedValue);
+
+        if (!newEvaluatedValue.equals(lastEvaluatedValue)) {
+            if (updateParents) updateParents(p);
+            p.expansionData.setPlaceholderValue(identifier, newEvaluatedValue);
             return true;
         }
         return false;
@@ -78,23 +120,40 @@ public class PlayerPlaceholderImpl extends TabPlaceholder implements PlayerPlace
 
     @Override
     public void updateFromNested(@NonNull TabPlayer player) {
-        hasValueChanged(player, request(player));
+        updateValue(player, request(player));
     }
 
     @NotNull
-    public String getLastValue(@Nullable TabPlayer p) {
+    public synchronized String getLastValue(@Nullable TabPlayer p) {
         if (p == null) return identifier;
-        if (!lastValues.containsKey(p)) {
-            lastValues.put(p, replacements.findReplacement(identifier));
-            update(p);
-        }
-        return lastValues.get(p);
+        String value = p.lastPlaceholderEvaluatedValues.get(this);
+        if (value != null) return value;
+
+        // Value not present, initialize
+        p.lastPlaceholderReturnedValues.put(this, identifier);
+        p.lastPlaceholderEvaluatedValues.put(this, replacements.findReplacement(identifier));
+        hasValueChanged(p, request(p), false);
+        return p.lastPlaceholderEvaluatedValues.get(this);
+    }
+
+    @Override
+    @NotNull
+    public synchronized String getLastReturnedValue(@Nullable TabPlayer player) {
+        if (player == null) return identifier;
+        String value = player.lastPlaceholderReturnedValues.get(this);
+        if (value != null) return value;
+
+        // Value not present, initialize
+        player.lastPlaceholderReturnedValues.put(this, identifier);
+        player.lastPlaceholderEvaluatedValues.put(this, replacements.findReplacement(identifier));
+        hasValueChanged(player, request(player), false);
+        return player.lastPlaceholderReturnedValues.get(this);
     }
 
     @Override
     @NotNull
     public String getLastValueSafe(@NotNull TabPlayer player) {
-        return lastValues.getOrDefault(player, identifier);
+        return player.lastPlaceholderEvaluatedValues.getOrDefault(this, identifier);
     }
 
     /**
@@ -106,7 +165,7 @@ public class PlayerPlaceholderImpl extends TabPlaceholder implements PlayerPlace
      *          player to get placeholder value for
      * @return  value placeholder returned or {@link #ERROR_VALUE} if it threw an error
      */
-    public Object request(@NonNull TabPlayer p) {
+    public String request(@NonNull TabPlayer p) {
         long time = System.currentTimeMillis();
         try {
             return function.apply(p);

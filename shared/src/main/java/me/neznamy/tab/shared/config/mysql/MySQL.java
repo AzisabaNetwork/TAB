@@ -1,35 +1,33 @@
 package me.neznamy.tab.shared.config.mysql;
 
-import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
-
-import javax.sql.rowset.CachedRowSet;
-import javax.sql.rowset.RowSetProvider;
-
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.chat.EnumChatFormat;
-import me.neznamy.tab.shared.chat.SimpleComponent;
+import me.neznamy.tab.shared.chat.TabTextColor;
+import me.neznamy.tab.shared.chat.component.TabTextComponent;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
+import javax.sql.rowset.CachedRowSet;
+import javax.sql.rowset.RowSetProvider;
+import java.sql.*;
+import java.util.Properties;
 
 @RequiredArgsConstructor
 public class MySQL {
 
     private Connection con;
-    @NonNull private final String host;
-    private final int port;
-    @NonNull private final String database;
-    @NonNull private final String username;
-    @NonNull private final String password;
+    @NotNull private final MySQLConfiguration configuration;
 
     public void openConnection() throws SQLException {
         if (isConnected()) return;
-        con = DriverManager.getConnection("jdbc:mysql://" + host + ":" + port + "/" + database, username, password);
-        TAB.getInstance().getPlatform().logInfo(new SimpleComponent(EnumChatFormat.GREEN + "Successfully connected to MySQL"));
+        Properties properties = new Properties();
+        properties.setProperty("user", configuration.getUsername());
+        properties.setProperty("password", configuration.getPassword());
+        properties.setProperty("useSSL", String.valueOf(configuration.isUseSSL()));
+        properties.setProperty("characterEncoding", "UTF-8");
+        con = DriverManager.getConnection(String.format("jdbc:mysql://%s:%d/%s", configuration.getHost(), configuration.getPort(), configuration.getDatabase()), properties);
+        TAB.getInstance().getPlatform().logInfo(new TabTextComponent("Successfully connected to MySQL", TabTextColor.GREEN));
     }
     
     public void closeConnection() throws SQLException {
@@ -46,6 +44,7 @@ public class MySQL {
         }
     }
 
+    @NotNull
     private PreparedStatement prepareStatement(@NonNull String query, @Nullable Object... vars) throws SQLException {
         if (!isConnected()) openConnection();
         PreparedStatement ps = con.prepareStatement(query);
@@ -59,6 +58,7 @@ public class MySQL {
         return ps;
     }
 
+    @NotNull
     public CachedRowSet getCRS(@NonNull String query, @NonNull Object... vars) throws SQLException {
         PreparedStatement ps = prepareStatement(query, vars);
         ResultSet rs = ps.executeQuery();

@@ -1,41 +1,30 @@
 package me.neznamy.tab.platforms.fabric;
 
-import lombok.SneakyThrows;
+import lombok.NonNull;
 import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.TabConstants;
-import me.neznamy.tab.shared.chat.EnumChatFormat;
-import me.neznamy.tab.shared.chat.TabComponent;
-import me.neznamy.tab.shared.features.sorting.Sorting;
-import me.neznamy.tab.shared.platform.Scoreboard;
-import me.neznamy.tab.shared.platform.TabPlayer;
-import me.neznamy.tab.shared.util.ReflectionUtils;
-import net.minecraft.ChatFormatting;
-import net.minecraft.network.chat.Component;
+import me.neznamy.tab.shared.platform.decorators.SafeScoreboard;
+import net.minecraft.network.chat.numbers.FixedFormat;
 import net.minecraft.network.protocol.Packet;
-import net.minecraft.network.protocol.game.ClientboundSetDisplayObjectivePacket;
-import net.minecraft.network.protocol.game.ClientboundSetObjectivePacket;
-import net.minecraft.world.scores.Objective;
+import net.minecraft.network.protocol.game.*;
 import net.minecraft.world.scores.PlayerTeam;
-import net.minecraft.world.scores.Team;
+import net.minecraft.world.scores.Scoreboard;
+import net.minecraft.world.scores.TeamColor;
+import net.minecraft.world.scores.criteria.ObjectiveCriteria;
 import net.minecraft.world.scores.criteria.ObjectiveCriteria.RenderType;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
-import java.lang.reflect.Field;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.Arrays;
+import java.util.Optional;
 
 /**
  * Scoreboard implementation for Fabric using packets.
  */
-public class FabricScoreboard extends Scoreboard<FabricTabPlayer> {
+public class FabricScoreboard extends SafeScoreboard<FabricTabPlayer> {
 
-    @NotNull
-    private static final net.minecraft.world.scores.Scoreboard dummyScoreboard = new net.minecraft.world.scores.Scoreboard();
-
-    private final Map<String, Objective> objectives = new HashMap<>();
+    private static final Optional<TeamColor>[] colors = Arrays.stream(TeamColor.values()).map(Optional::of).toArray(Optional[]::new);
+    private static final net.minecraft.world.scores.Team.CollisionRule[] collisions = net.minecraft.world.scores.Team.CollisionRule.values();
+    private static final net.minecraft.world.scores.Team.Visibility[] visibilities = net.minecraft.world.scores.Team.Visibility.values();
+    private static final Scoreboard dummyScoreboard = new Scoreboard();
 
     /**
      * Constructs new instance with given player.
@@ -48,164 +37,134 @@ public class FabricScoreboard extends Scoreboard<FabricTabPlayer> {
     }
 
     @Override
-    public void setDisplaySlot0(int slot, @NotNull String objective) {
-        player.sendPacket(FabricMultiVersion.setDisplaySlot.apply(slot, objectives.get(objective)));
-    }
-
-    @Override
-    public void registerObjective0(@NotNull String objectiveName, @NotNull String title, int display,
-                                   @Nullable TabComponent numberFormat) {
-        Objective obj = FabricMultiVersion.newObjective.apply(
-                objectiveName,
-                toComponent(title),
-                RenderType.values()[display],
-                numberFormat == null ? null : toComponent(numberFormat)
+    public void registerObjective(@NonNull Objective objective) {
+        net.minecraft.world.scores.Objective obj = new net.minecraft.world.scores.Objective(
+                dummyScoreboard,
+                objective.getName(),
+                ObjectiveCriteria.DUMMY,
+                objective.getTitle().convert(),
+                RenderType.values()[objective.getHealthDisplay().ordinal()],
+                false,
+                objective.getNumberFormat() == null ? null : objective.getNumberFormat().toFixedFormat(FixedFormat::new)
         );
-        objectives.put(objectiveName, obj);
-        player.sendPacket(new ClientboundSetObjectivePacket(obj, ObjectiveAction.REGISTER));
+        objective.setPlatformObjective(obj);
+        sendPacket(new ClientboundSetObjectivePacket(obj, ObjectiveAction.REGISTER));
     }
 
     @Override
-    public void unregisterObjective0(@NotNull String objectiveName) {
-        player.sendPacket(new ClientboundSetObjectivePacket(objectives.remove(objectiveName), ObjectiveAction.UNREGISTER));
+    public void setDisplaySlot(@NonNull Objective objective) {
+        sendPacket(new ClientboundSetDisplayObjectivePacket(net.minecraft.world.scores.DisplaySlot.values()[objective.getDisplaySlot().ordinal()], (net.minecraft.world.scores.Objective) objective.getPlatformObjective()));
     }
 
     @Override
-    public void updateObjective0(@NotNull String objectiveName, @NotNull String title, int display,
-                                 @Nullable TabComponent numberFormat) {
-        Objective obj = objectives.get(objectiveName);
-        obj.setDisplayName(toComponent(title));
-        obj.setRenderType(RenderType.values()[display]);
-        player.sendPacket(new ClientboundSetObjectivePacket(obj, ObjectiveAction.UPDATE));
+    public void unregisterObjective(@NonNull Objective objective) {
+        sendPacket(new ClientboundSetObjectivePacket((net.minecraft.world.scores.Objective) objective.getPlatformObjective(), ObjectiveAction.UNREGISTER));
     }
 
     @Override
-    public void registerTeam0(@NotNull String name, @NotNull String prefix, @NotNull String suffix,
-                              @NotNull NameVisibility visibility, @NotNull CollisionRule collision,
-                              @NotNull Collection<String> players, int options, @NotNull EnumChatFormat color) {
-        PlayerTeam team = new PlayerTeam(dummyScoreboard, name);
-        team.setAllowFriendlyFire((options & 0x01) > 0);
-        team.setSeeFriendlyInvisibles((options & 0x02) > 0);
-        team.setColor(ChatFormatting.valueOf(color.name()));
-        team.setCollisionRule(Team.CollisionRule.valueOf(collision.name()));
-        team.setNameTagVisibility(Team.Visibility.valueOf(visibility.name()));
-        team.setPlayerPrefix(toComponent(prefix));
-        team.setPlayerSuffix(toComponent(suffix));
-        team.getPlayers().addAll(players);
-        player.sendPacket(FabricMultiVersion.registerTeam.apply(team));
+    public void updateObjective(@NonNull Objective objective) {
+        net.minecraft.world.scores.Objective obj = (net.minecraft.world.scores.Objective) objective.getPlatformObjective();
+        obj.setDisplayName(objective.getTitle().convert());
+        obj.setRenderType(RenderType.values()[objective.getHealthDisplay().ordinal()]);
+        sendPacket(new ClientboundSetObjectivePacket(obj, ObjectiveAction.UPDATE));
     }
 
     @Override
-    public void unregisterTeam0(@NotNull String name) {
-        player.sendPacket(FabricMultiVersion.unregisterTeam.apply(new PlayerTeam(dummyScoreboard, name)));
-    }
-
-    @Override
-    public void updateTeam0(@NotNull String name, @NotNull String prefix, @NotNull String suffix,
-                            @NotNull NameVisibility visibility, @NotNull CollisionRule collision,
-                            int options, @NotNull EnumChatFormat color) {
-        PlayerTeam team = new PlayerTeam(dummyScoreboard, name);
-        team.setAllowFriendlyFire((options & 0x01) != 0);
-        team.setSeeFriendlyInvisibles((options & 0x02) != 0);
-        team.setColor(ChatFormatting.valueOf(color.name()));
-        team.setCollisionRule(Team.CollisionRule.valueOf(collision.name()));
-        team.setNameTagVisibility(Team.Visibility.valueOf(visibility.name()));
-        team.setPlayerPrefix(toComponent(prefix));
-        team.setPlayerSuffix(toComponent(suffix));
-        player.sendPacket(FabricMultiVersion.updateTeam.apply(team));
-    }
-
-    @Override
-    @SneakyThrows
-    public void setScore0(@NotNull String objective, @NotNull String scoreHolder, int score,
-                          @Nullable TabComponent displayName, @Nullable TabComponent numberFormat) {
-        player.sendPacket(FabricMultiVersion.setScore.apply(
-                objective,
-                scoreHolder,
-                score,
-                displayName == null ? null : toComponent(displayName),
-                numberFormat == null ? null : toComponent(numberFormat)
+    public void setScore(@NonNull Score score) {
+        sendPacket(new ClientboundSetScorePacket(
+                score.getHolder(),
+                score.getObjective().getName(),
+                score.getValue(),
+                Optional.ofNullable(score.getDisplayName() == null ? null : score.getDisplayName().convert()),
+                Optional.ofNullable(score.getNumberFormat() == null ? null : score.getNumberFormat().toFixedFormat(FixedFormat::new))
         ));
     }
 
     @Override
-    public void removeScore0(@NotNull String objective, @NotNull String scoreHolder) {
-        player.sendPacket(FabricMultiVersion.removeScore.apply(objective, scoreHolder));
+    public void removeScore(@NonNull Score score) {
+        sendPacket(new ClientboundResetScorePacket(score.getHolder(), score.getObjective().getName()));
     }
 
     @Override
-    public boolean isTeamPacket(@NotNull Object packet) {
-        return FabricMultiVersion.isTeamPacket.apply((Packet<?>) packet);
+    @NotNull
+    public Object createTeam(@NonNull String name) {
+        return new PlayerTeam(dummyScoreboard, name);
     }
 
     @Override
-    @SneakyThrows
-    @SuppressWarnings("unchecked")
-    public void onTeamPacket(@NotNull Object packet) {
-        if (TAB.getInstance().getNameTagManager() == null) return;
-        int action = ReflectionUtils.getInstanceFields(packet.getClass(), int.class).get(0).getInt(packet);
-        if (action == 1 || action == 2 || action == 4) return;
-        Field playersField = ReflectionUtils.getFields(packet.getClass(), Collection.class).get(0);
-        Collection<String> players = (Collection<String>) playersField.get(packet);
-        String teamName = String.valueOf(ReflectionUtils.getFields(packet.getClass(), String.class).get(0).get(packet));
-        if (players == null) return;
-        //creating a new list to prevent NoSuchFieldException in minecraft packet encoder when a player is removed
-        Collection<String> newList = new ArrayList<>();
-        for (String entry : players) {
-            TabPlayer p = getPlayer(entry);
-            if (p == null) {
-                newList.add(entry);
-                continue;
-            }
-            Sorting sorting = TAB.getInstance().getFeatureManager().getFeature(TabConstants.Feature.SORTING);
-            String expectedTeam = sorting.getShortTeamName(p);
-            if (expectedTeam == null) {
-                newList.add(entry);
-                continue;
-            }
-            if (!TAB.getInstance().getNameTagManager().getDisableChecker().isDisabledPlayer(p) &&
-                    !TAB.getInstance().getNameTagManager().hasTeamHandlingPaused(p) && !teamName.equals(expectedTeam)) {
-                logTeamOverride(teamName, p.getName(), expectedTeam);
-            } else {
-                newList.add(entry);
+    public void registerTeam(@NonNull Team team) {
+        updateTeamProperties(team);
+        PlayerTeam t = (PlayerTeam) team.getPlatformTeam();
+        t.getPlayers().addAll(team.getPlayers());
+        sendPacket(ClientboundSetPlayerTeamPacket.createAddOrModifyPacket(t, true));
+    }
+
+    @Override
+    public void unregisterTeam(@NonNull Team team) {
+        sendPacket(ClientboundSetPlayerTeamPacket.createRemovePacket((PlayerTeam) team.getPlatformTeam()));
+    }
+
+    @Override
+    public void updateTeam(@NonNull Team team) {
+        updateTeamProperties(team);
+        sendPacket(ClientboundSetPlayerTeamPacket.createAddOrModifyPacket((PlayerTeam) team.getPlatformTeam(), false));
+    }
+
+    private void updateTeamProperties(@NonNull Team team) {
+        PlayerTeam t = (PlayerTeam) team.getPlatformTeam();
+        t.setAllowFriendlyFire((team.getOptions() & 0x01) != 0);
+        t.setSeeFriendlyInvisibles((team.getOptions() & 0x02) != 0);
+        t.setColor(colors[Math.min(team.getColor().ordinal(), colors.length - 1)]);
+        t.setCollisionRule(collisions[team.getCollision().ordinal()]);
+        t.setNameTagVisibility(visibilities[team.getVisibility().ordinal()]);
+        t.setPlayerPrefix(team.getPrefix().convert());
+        t.setPlayerSuffix(team.getSuffix().convert());
+    }
+
+    @Override
+    @NotNull
+    public Object onPacketSend(@NonNull Object packet) {
+        if (packet instanceof ClientboundSetDisplayObjectivePacket display) {
+            TAB.getInstance().getFeatureManager().onDisplayObjective(player, display.getSlot().ordinal(), display.getObjectiveName());
+        }
+        if (packet instanceof ClientboundSetObjectivePacket objective) {
+            TAB.getInstance().getFeatureManager().onObjective(player, objective.getMethod(), objective.getObjectiveName());
+        }
+        if (packet instanceof ClientboundSetPlayerTeamPacket team) {
+            int method = getMethod(team);
+            if (method != TeamAction.UPDATE) {
+                return new ClientboundSetPlayerTeamPacket(
+                        team.getName(),
+                        method,
+                        team.getParameters(),
+                        onTeamPacket(method, team.getName(), team.getPlayers())
+                );
             }
         }
-        playersField.set(packet, newList);
+        return packet;
     }
 
-    @Override
-    public boolean isDisplayObjective(@NotNull Object packet) {
-        return packet instanceof ClientboundSetDisplayObjectivePacket;
+    private int getMethod(@NonNull ClientboundSetPlayerTeamPacket team) {
+        if (team.getTeamAction() == ClientboundSetPlayerTeamPacket.Action.ADD) {
+            return 0;
+        } else if (team.getTeamAction() == ClientboundSetPlayerTeamPacket.Action.REMOVE) {
+            return 1;
+        } else if (team.getPlayerAction() == ClientboundSetPlayerTeamPacket.Action.ADD) {
+            return 3;
+        } else if (team.getPlayerAction() == ClientboundSetPlayerTeamPacket.Action.REMOVE) {
+            return 4;
+        } else {
+            return 2;
+        }
     }
 
-    @Override
-    @SneakyThrows
-    public void onDisplayObjective(@NotNull Object packet) {
-        int slot = FabricMultiVersion.getDisplaySlot.apply((ClientboundSetDisplayObjectivePacket) packet);
-        String objective = (String) ReflectionUtils.getFields(packet.getClass(), String.class).get(0).get(packet);
-        TAB.getInstance().getFeatureManager().onDisplayObjective(player, slot, objective);
-    }
-
-    @Override
-    public boolean isObjective(@NotNull Object packet) {
-        return packet instanceof ClientboundSetObjectivePacket;
-    }
-
-    @Override
-    @SneakyThrows
-    public void onObjective(@NotNull Object packet) {
-        int action = ReflectionUtils.getFields(packet.getClass(), int.class).get(0).getInt(packet);
-        String objective = (String) ReflectionUtils.getFields(packet.getClass(), String.class).get(0).get(packet);
-        TAB.getInstance().getFeatureManager().onObjective(player, action, objective);
-    }
-
-    @NotNull
-    private Component toComponent(@NotNull String string) {
-        return toComponent(TabComponent.optimized(string));
-    }
-
-    @NotNull
-    private Component toComponent(@NotNull TabComponent component) {
-        return player.getPlatform().toComponent(component, player.getVersion());
+    /**
+     * Sends the packet to the player.
+     *
+     * @param   packet
+     *          Packet to send
+     */
+    private void sendPacket(@NotNull Packet<?> packet) {
+        player.getPlayer().connection.send(packet);
     }
 }

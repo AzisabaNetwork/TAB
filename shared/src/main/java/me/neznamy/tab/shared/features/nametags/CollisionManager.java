@@ -1,99 +1,132 @@
 package me.neznamy.tab.shared.features.nametags;
 
-import java.util.Objects;
-import java.util.WeakHashMap;
-
-import lombok.Getter;
-import lombok.RequiredArgsConstructor;
-import me.neznamy.tab.shared.placeholders.conditions.Condition;
-import me.neznamy.tab.shared.platform.TabPlayer;
-import me.neznamy.tab.shared.features.types.JoinListener;
-import me.neznamy.tab.shared.features.types.Loadable;
-import me.neznamy.tab.shared.features.types.Refreshable;
-import me.neznamy.tab.shared.features.types.TabFeature;
 import me.neznamy.tab.shared.TAB;
 import me.neznamy.tab.shared.TabConstants;
+import me.neznamy.tab.shared.cpu.ThreadExecutor;
+import me.neznamy.tab.shared.cpu.TimedCaughtTask;
+import me.neznamy.tab.shared.features.types.CustomThreaded;
+import me.neznamy.tab.shared.features.types.DisguiseListener;
+import me.neznamy.tab.shared.features.types.JoinListener;
+import me.neznamy.tab.shared.features.types.Loadable;
+import me.neznamy.tab.shared.features.types.RefreshableFeature;
+import me.neznamy.tab.shared.placeholders.conditions.Condition;
+import me.neznamy.tab.shared.platform.Scoreboard;
+import me.neznamy.tab.shared.platform.TabPlayer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
+import java.util.Objects;
 
 /**
  * Class managing collision rule for players.
  */
-@RequiredArgsConstructor
-public class CollisionManager extends TabFeature implements JoinListener, Loadable, Refreshable {
+public class CollisionManager extends RefreshableFeature implements JoinListener, Loadable, CustomThreaded, DisguiseListener {
 
-    @Getter private final String featureName = "NameTags";
-    @Getter private final String refreshDisplayName = "Updating collision";
-    private final NameTag nameTags;
-    private final String collisionRule = config().getString("scoreboard-teams.enable-collision", "true");
-    private final Condition refreshCondition = Condition.getCondition(collisionRule);
-    private final WeakHashMap<TabPlayer, Boolean> collision = new WeakHashMap<>();
-    private final WeakHashMap<me.neznamy.tab.api.TabPlayer, Boolean> forcedCollision = new WeakHashMap<>();
+    @NotNull private final NameTag nameTags;
+    @NotNull private final Condition enableCollision;
+
+    /**
+     * Constructs new instance.
+     *
+     * @param   nameTags
+     *          Parent feature
+     */
+    public CollisionManager(@NotNull NameTag nameTags) {
+        this.nameTags = nameTags;
+        enableCollision = TAB.getInstance().getPlaceholderManager().getConditionManager().getByNameOrExpression(nameTags.getConfiguration().getEnableCollision());
+    }
 
     @Override
     public void load() {
-        TAB.getInstance().getPlaceholderManager().registerPlayerPlaceholder(TabConstants.Placeholder.COLLISION, 500, p -> {
-            if (forcedCollision.containsKey(p)) return forcedCollision.get(p);
-            boolean newCollision = !((TabPlayer)p).isDisguised() && refreshCondition.isMet((TabPlayer) p);
-            collision.put((TabPlayer) p, newCollision);
-            return newCollision;
+        TAB.getInstance().getPlaceholderManager().registerPlayerPlaceholder(TabConstants.Placeholder.COLLISION, p -> {
+            TabPlayer player = (TabPlayer) p;
+            if (player.teamData.forcedCollision != null) return Boolean.toString(player.teamData.forcedCollision);
+            boolean newCollision = collision(player);
+            player.teamData.collisionRule = newCollision;
+            return Boolean.toString(newCollision);
         });
         addUsedPlaceholder(TabConstants.Placeholder.COLLISION);
-        for (TabPlayer all : TAB.getInstance().getOnlinePlayers()) {
-            collision.put(all, true);
+        for (TabPlayer all : nameTags.getOnlinePlayers().getPlayers()) {
+            onJoin(all);
         }
     }
     
     @Override
     public void onJoin(@NotNull TabPlayer connectedPlayer) {
-        collision.put(connectedPlayer, refreshCondition.isMet(connectedPlayer));
+        connectedPlayer.teamData.collisionRule = collision(connectedPlayer);
+    }
+
+    @Override
+    public void onDisguiseStatusChange(@NotNull TabPlayer player) {
+        if (player.teamData.forcedCollision != null) return;
+        boolean collision = collision(player);
+        if (player.teamData.collisionRule == collision) return;
+        player.teamData.collisionRule = collision;
+        updateCollision(player);
+    }
+
+    @NotNull
+    @Override
+    public String getRefreshDisplayName() {
+        return "Updating collision";
     }
 
     @Override
     public void refresh(@NotNull TabPlayer p, boolean force) {
-        if (nameTags.getDisableChecker().isDisabledPlayer(p)) return;
-        nameTags.updateTeamData(p);
+        if (p.teamData.isDisabled()) return;
+        if (!nameTags.getOnlinePlayers().contains(p)) return; // player is not loaded by this feature yet
+        updateCollision(p);
+    }
+
+    @Override
+    @NotNull
+    public ThreadExecutor getCustomThread() {
+        return nameTags.getCustomThread();
+    }
+
+    @NotNull
+    @Override
+    public String getFeatureName() {
+        return nameTags.getFeatureName();
     }
 
     /**
-     * Returns current collision rule for player.
-     *
-     * @param   p
-     *          Player to get collision rule of
-     * @return  Current collision rule for player
-     */
-    public boolean getCollision(@NotNull TabPlayer p) {
-        return forcedCollision.getOrDefault(p, collision.get(p));
-    }
-
-    /**
-     * Forces collision rule for player. {@code null} removes forced collision.
+     * Updates collision of a player for everyone.
      *
      * @param   player
-     *          Player to force collision rule for
-     * @param   collision
-     *          Forced collision rule, {@code null} for resetting.
+     *          Player to update collision of
      */
-    public void setCollisionRule(@NotNull TabPlayer player, @Nullable Boolean collision) {
-        if (Objects.equals(forcedCollision.get(player), collision)) return;
-        if (collision == null) {
-            forcedCollision.remove(player);
-        } else {
-            forcedCollision.put(player, collision);
+    public void updateCollision(@NotNull TabPlayer player) {
+        for (TabPlayer viewer : nameTags.getOnlinePlayers().getPlayers()) {
+            if (viewer.teamData.hasTeamRegistered(player)) {
+                viewer.getScoreboard().updateTeam(
+                        player.teamData.teamName,
+                        player.teamData.getCollisionRule() ? Scoreboard.CollisionRule.ALWAYS : Scoreboard.CollisionRule.NEVER
+                );
+            }
         }
-        nameTags.updateTeamData(player);
     }
 
-    /**
-     * Returns forced collision rule for specified player. If no collision
-     * rule is forced for the player, returns {@code null}.
-     *
-     * @param   player
-     *          Player to get forced collision rule of
-     * @return  Forced collision rule of player or {@code null} if not forced
-     */
+    private boolean collision(TabPlayer player) {
+        return !player.isDisguised() && enableCollision.isMet(player);
+    }
+
+    public void setCollisionRule(@NotNull me.neznamy.tab.api.TabPlayer player, Boolean collision) {
+        ensureActive();
+        getCustomThread().execute(new TimedCaughtTask(TAB.getInstance().getCpu(), () -> {
+            TabPlayer p = (TabPlayer) player;
+            p.ensureLoaded();
+            if (Objects.equals(p.teamData.forcedCollision, collision)) return;
+            p.teamData.forcedCollision = collision;
+            updateCollision(p);
+        }, getFeatureName(), "Processing API call (setCollisionRule)"));
+    }
+
     @Nullable
-    public Boolean getCollisionRule(@NotNull TabPlayer player) {
-        return forcedCollision.get(player);
+    public Boolean getCollisionRule(@NotNull me.neznamy.tab.api.TabPlayer player) {
+        ensureActive();
+        TabPlayer p = (TabPlayer) player;
+        p.ensureLoaded();
+        return p.teamData.forcedCollision;
     }
 }

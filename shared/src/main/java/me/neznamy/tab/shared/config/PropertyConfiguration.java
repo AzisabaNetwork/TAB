@@ -1,5 +1,10 @@
 package me.neznamy.tab.shared.config;
 
+import com.google.common.collect.Lists;
+import lombok.NonNull;
+import me.neznamy.tab.shared.TAB;
+import me.neznamy.tab.shared.data.Server;
+import me.neznamy.tab.shared.data.World;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -12,6 +17,10 @@ import java.util.stream.Collectors;
  */
 public interface PropertyConfiguration {
 
+    /** List of all valid properties for groups and users */
+    @NotNull
+    List<String> VALID_PROPERTIES = Lists.newArrayList("tagprefix", "tagsuffix", "tabprefix", "customtabname", "tabsuffix");
+
     /**
      * Sets property value of group or user to specified value. If {@code world} or
      * {@code server} is not {@code null}, value will be inserted as a per-world or
@@ -23,13 +32,13 @@ public interface PropertyConfiguration {
      * @param   property
      *          Name of property to set
      * @param   server
-     *          Name of server to apply setting to, {@code null} for global setting
+     *          Server to apply setting to, {@code null} for global setting
      * @param   world
-     *          Name of world to apply setting to, {@code null} for global setting
+     *          World to apply setting to, {@code null} for global setting
      * @param   value
      *          Value of the property
      */
-    void setProperty(@NotNull String groupOrUser, @NotNull String property, @Nullable String server, @Nullable String world, @Nullable String value);
+    void setProperty(@NonNull String groupOrUser, @NonNull String property, @Nullable Server server, @Nullable World world, @Nullable String value);
 
     /**
      * Gets property of group or user. If {@code server} or {@code world}
@@ -49,7 +58,8 @@ public interface PropertyConfiguration {
      * @return  Array with 2 elements with value being first, source second if found,
      *          empty array if nothing was found.
      */
-    @NotNull String[] getProperty(@NotNull String groupOrUser, @NotNull String property, @Nullable String server, @Nullable String world);
+    @NotNull
+    String[] getProperty(@NonNull String groupOrUser, @NonNull String property, @Nullable Server server, @Nullable World world);
 
     /**
      * Removes all data applied to specified group or user.
@@ -57,7 +67,7 @@ public interface PropertyConfiguration {
      * @param   groupOrUser
      *          Name of group or user, depending on what this instance handles
      */
-    void remove(@NotNull String groupOrUser);
+    void remove(@NonNull String groupOrUser);
 
     /**
      * Returns map of global settings applied to specified group or user.
@@ -67,7 +77,8 @@ public interface PropertyConfiguration {
      *          Name of group or user, depending on what this instance handles
      * @return  Map of global settings of specified group or user
      */
-    @NotNull Map<String, Object> getGlobalSettings(@NotNull String groupOrUser);
+    @NotNull
+    Map<String, Object> getGlobalSettings(@NonNull String groupOrUser);
 
     /**
      * Returns map of per-world settings of specified group or user.
@@ -77,7 +88,8 @@ public interface PropertyConfiguration {
      *          Name of group or user, depending on what this instance handles
      * @return  Map of per-world settings of specified group or user
      */
-    @NotNull Map<String, Map<String, Object>> getPerWorldSettings(@NotNull String groupOrUser);
+    @NotNull
+    Map<String, Map<String, Object>> getPerWorldSettings(@NonNull String groupOrUser);
 
     /**
      * Returns map of per-server settings of specified group or user.
@@ -87,7 +99,8 @@ public interface PropertyConfiguration {
      *          Name of group or user, depending on what this instance handles
      * @return  Map of per-server settings of specified group or user
      */
-    @NotNull Map<String, Map<String, Object>> getPerServerSettings(@NotNull String groupOrUser);
+    @NotNull
+    Map<String, Map<String, Object>> getPerServerSettings(@NonNull String groupOrUser);
 
     /**
      * Returns set of all groups or users that have anything configured,
@@ -95,7 +108,8 @@ public interface PropertyConfiguration {
      *
      * @return  Set of all entries with something configured
      */
-    @NotNull Set<String> getAllEntries();
+    @NotNull
+    Set<String> getAllEntries();
 
     /**
      * Converts per-world or per-server map into a per-world or per-server map
@@ -108,7 +122,8 @@ public interface PropertyConfiguration {
      *          Name of group or user, depending on what this instance handles
      * @return  Converted map only containing data of specified group or user
      */
-    default @NotNull Map<String, Map<String, Object>> convertMap(@NotNull Map<String, Map<String, Map<String, Object>>> map, String groupOrUser) {
+    @NotNull
+    default Map<String, Map<String, Object>> convertMap(@NonNull Map<String, Map<String, Map<String, Object>>> map, String groupOrUser) {
         Map<String, Map<String, Object>> converted = new HashMap<>();
         for (Map.Entry<String, Map<String, Map<String, Object>>> entry : map.entrySet()) {
             converted.put(entry.getKey(), entry.getValue().get(groupOrUser));
@@ -125,7 +140,8 @@ public interface PropertyConfiguration {
      * @return  Converted string
      */
     @SuppressWarnings("unchecked")
-    default @NotNull String toString(@NotNull Object obj) {
+    @NotNull
+    default String toString(@NonNull Object obj) {
         if (obj instanceof List) {
             return ((List<Object>)obj).stream().map(Object::toString).collect(Collectors.joining("\n"));
         }
@@ -141,10 +157,43 @@ public interface PropertyConfiguration {
      *          String to convert
      * @return  Converted object
      */
-    default @Nullable Object fromString(@Nullable String string) {
+    @Nullable
+    default Object fromString(@Nullable String string) {
         if (string != null && string.contains("\n")) {
             return Arrays.asList(string.split("\n"));
         }
         return string;
+    }
+
+    /**
+     * Checks if configured property name is valid. If not, prints a warning.
+     *
+     * @param   source
+     *          Source of the configuration (specific file or MySQL)
+     * @param   type
+     *          Entity type (group / player)
+     * @param   name
+     *          Name of the group or player
+     * @param   property
+     *          Configured property name
+     * @param   server
+     *          Server if this property is only in specified server
+     * @param   world
+     *          World if this property is only in specified world
+     * @param   startupWarn
+     *          Whether the message should be printed as startup warn and counted or not
+     */
+    default void checkProperty(@NonNull String source, @NonNull String type, @NonNull String name, @NonNull String property,
+                               @Nullable String server, @Nullable String world, boolean startupWarn) {
+        if (VALID_PROPERTIES.contains(property.toLowerCase(Locale.US))) return;
+        StringBuilder msg = new StringBuilder(String.format("[%s] Unknown property \"%s\" defined for %s \"%s\"", source, property, type, name));
+        if (world != null) msg.append(" in world \"").append(world).append("\"");
+        if (server != null) msg.append(" in server \"").append(server).append("\"");
+        msg.append(". Valid properties: ").append(VALID_PROPERTIES);
+        if (startupWarn) {
+            TAB.getInstance().getConfigHelper().startup().startupWarn(msg.toString());
+        } else {
+            TAB.getInstance().getConfigHelper().runtime().error(msg.toString());
+        }
     }
 }

@@ -2,16 +2,20 @@ package me.neznamy.tab.shared.features.bossbar;
 
 import lombok.Getter;
 import lombok.NonNull;
-import me.neznamy.tab.shared.ProtocolVersion;
-import me.neznamy.tab.shared.TabConstants;
 import me.neznamy.tab.api.bossbar.BarColor;
 import me.neznamy.tab.api.bossbar.BarStyle;
 import me.neznamy.tab.api.bossbar.BossBar;
 import me.neznamy.tab.api.bossbar.BossBarManager;
 import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.platform.TabPlayer;
+import me.neznamy.tab.shared.cpu.ThreadExecutor;
+import me.neznamy.tab.shared.cpu.TimedCaughtTask;
+import me.neznamy.tab.shared.features.ToggleManager;
+import me.neznamy.tab.shared.features.bossbar.BossBarConfiguration.BossBarDefinition;
 import me.neznamy.tab.shared.features.types.*;
+import me.neznamy.tab.shared.platform.TabPlayer;
+import me.neznamy.tab.shared.util.cache.StringToComponentCache;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
 import java.util.stream.Collectors;
@@ -19,118 +23,90 @@ import java.util.stream.Collectors;
 /**
  * Class for handling BossBar feature
  */
-public class BossBarManagerImpl extends TabFeature implements BossBarManager, JoinListener, CommandListener, Loadable,
-        UnLoadable, Refreshable, LoginPacketListener {
+public class BossBarManagerImpl extends RefreshableFeature implements BossBarManager, JoinListener, Loadable,
+        QuitListener, CustomThreaded, Dumpable {
 
-    //default BossBars
-    private final List<String> defaultBars = new ArrayList<>();
+    @Getter private final StringToComponentCache cache = new StringToComponentCache("BossBar", 1000);
+    @Getter private final ThreadExecutor customThread = new ThreadExecutor("TAB BossBar Thread");
 
     //registered BossBars
-    @Getter private final Map<String, BossBar> registeredBossBars = new HashMap<>();
-    protected BossBar[] lineValues;
+    private final Map<String, BossBarLine> registeredBossBars = new LinkedHashMap<>();
+    protected BossBarLine[] lineValues;
 
     //config options
-    @Getter private final String toggleCommand = config().getString("bossbar.toggle-command", "/bossbar");
-    private final boolean hiddenByDefault = config().getBoolean("bossbar.hidden-by-default", false);
-    private final boolean rememberToggleChoice = config().getBoolean("bossbar.remember-toggle-choice", false);
+    @Getter private final BossBarConfiguration configuration;
     private final String toggleOnMessage = TAB.getInstance().getConfiguration().getMessages().getBossBarOn();
     private final String toggleOffMessage = TAB.getInstance().getConfiguration().getMessages().getBossBarOff();
 
-    //list of currently running BossBar announcements
-    @Getter private final List<BossBar> announcedBossBars = new ArrayList<>();
-
-    //players with toggled BossBar
-    private final List<String> bossBarOffPlayers = rememberToggleChoice ? TAB.getInstance().getConfiguration().getPlayerDataFile()
-            .getStringList("bossbar-off", new ArrayList<>()) : Collections.emptyList();
-
-    //time when BossBar announce ends, used for placeholder
-    private long announceEndTime;
-
-    private final Set<me.neznamy.tab.api.TabPlayer> visiblePlayers = Collections.newSetFromMap(new WeakHashMap<>());
-
-    @Getter protected final String featureName = "BossBar";
-    @Getter private final String refreshDisplayName = "Updating display conditions";
+    /** Manager for toggled players if remembering is enabled in config */
+    @Nullable
+    private ToggleManager toggleManager;
 
     /**
-     * Constructs new instance and loads configuration
-     */
-    public BossBarManagerImpl() {
-        for (Object bar : config().getConfigurationSection("bossbar.bars").keySet()) {
-            BossBarLine line = loadFromConfig(bar.toString());
-            registeredBossBars.put(bar.toString(), line);
-            if (!line.isAnnouncementBar()) defaultBars.add(bar.toString());
-        }
-        lineValues = registeredBossBars.values().toArray(new BossBar[0]);
-    }
-
-    /**
-     * Loads BossBar from config by its name
+     * Constructs new instance.
      *
-     * @param   bar
-     *          name of BossBar in config
-     * @return  loaded BossBar
+     * @param   configuration
+     *          Feature configuration
      */
-    private @NotNull BossBarLine loadFromConfig(@NonNull String bar) {
-        Map<String, Object> bossBar = config().getConfigurationSection("bossbar.bars." + bar);
-        TAB.getInstance().getConfigHelper().startup().checkBossBarProperties(bossBar, bar);
-        return new BossBarLine(
-                this,
-                bar,
-                (String) bossBar.get("display-condition"),
-                String.valueOf(bossBar.get("color")),
-                String.valueOf(bossBar.get("style")),
-                String.valueOf(bossBar.get("text")),
-                String.valueOf(bossBar.get("progress")),
-                (boolean) bossBar.getOrDefault("announcement-bar", false)
-        );
+    public BossBarManagerImpl(@NonNull BossBarConfiguration configuration) {
+        this.configuration = configuration;
+        if (configuration.isRememberToggleChoice()) {
+            toggleManager = new ToggleManager(TAB.getInstance().getConfiguration().getPlayerData(), "bossbar-off");
+        }
+        for (Map.Entry<String, BossBarDefinition> entry : configuration.getBars().entrySet()) {
+            String name = entry.getKey();
+            registeredBossBars.put(name, new BossBarLine(this, name, entry.getValue()));
+        }
+        lineValues = registeredBossBars.values().toArray(new BossBarLine[0]);
     }
 
     @Override
     public void load() {
-        TAB.getInstance().getPlaceholderManager().registerServerPlaceholder(TabConstants.Placeholder.COUNTDOWN, 100, () -> (announceEndTime - System.currentTimeMillis()) / 1000);
+        TAB.getInstance().getPlatform().registerCustomCommand(configuration.getToggleCommand().replaceFirst("/", ""), (p, args) -> {
+            if (!isActive()) return;
+            String[] forwardedArgs;
+            if (args.length == 0) {
+                forwardedArgs = new String[]{"bossbar", "toggle"};
+            } else {
+                forwardedArgs = new String[args.length + 2];
+                forwardedArgs[0] = "bossbar";
+                forwardedArgs[1] = "toggle";
+                System.arraycopy(args, 0, forwardedArgs, 2, args.length);
+            }
+            TAB.getInstance().getCommand().execute(p, forwardedArgs);
+        });
         for (TabPlayer p : TAB.getInstance().getOnlinePlayers()) {
             onJoin(p);
         }
+    }
+
+    @NotNull
+    @Override
+    public String getRefreshDisplayName() {
+        return "Updating display conditions";
     }
 
     @Override
     public void refresh(@NotNull TabPlayer p, boolean force) {
         if (!hasBossBarVisible(p)) return;
         boolean conditionResultChange = false;
-        for (BossBar line : lineValues) {
-            if (((BossBarLine)line).isConditionMet(p) != line.containsPlayer(p))
+        for (BossBarLine line : lineValues) {
+            if (line.isConditionMet(p) != p.bossbarData.visibleBossBars.containsKey(line))
                 conditionResultChange = true;
         }
         if (conditionResultChange) {
             for (BossBar line : lineValues) {
                 line.removePlayer(p); //remove all BossBars and then resend them again to keep them displayed in defined order
             }
-            showBossBars(p, defaultBars);
-            showBossBars(p, announcedBossBars.stream().map(BossBar::getName).collect(Collectors.toList()));
-        }
-    }
-
-    @Override
-    public void unload() {
-        for (TabPlayer p : TAB.getInstance().getOnlinePlayers()) {
-            for (BossBar line : lineValues) {
-                line.removePlayer(p);
-            }
+            showBossBars(p);
         }
     }
 
     @Override
     public void onJoin(@NotNull TabPlayer connectedPlayer) {
-        setBossBarVisible(connectedPlayer, hiddenByDefault == bossBarOffPlayers.contains(connectedPlayer.getName()), false);
-    }
-
-    @Override
-    public boolean onCommand(@NotNull TabPlayer sender, @NotNull String message) {
-        if (message.equalsIgnoreCase(toggleCommand)) {
-            TAB.getInstance().getCommand().execute(sender, new String[] {"bossbar"});
-            return true;
-        }
-        return false;
+        connectedPlayer.expansionData.setBossBarVisible(false);
+        if (toggleManager != null) toggleManager.convert(connectedPlayer);
+        setBossBarVisible(connectedPlayer, configuration.isHiddenByDefault() == (toggleManager != null && toggleManager.contains(connectedPlayer)), false);
     }
 
     /**
@@ -141,145 +117,200 @@ public class BossBarManagerImpl extends TabFeature implements BossBarManager, Jo
      */
     protected void detectBossBarsAndSend(@NonNull TabPlayer p) {
         if (!hasBossBarVisible(p)) return;
-        showBossBars(p, defaultBars);
-        showBossBars(p, announcedBossBars.stream().map(BossBar::getName).collect(Collectors.toList()));
+        showBossBars(p);
     }
 
     /**
-     * Shows BossBars to player if display condition is met
+     * Shows all boss bars the player should see and does not see already.
      *
      * @param   p
-     *          player to show BossBars to
-     * @param   bars
-     *          list of BossBars to check
+     *          Player to show boss bars to
      */
-    private void showBossBars(@NonNull TabPlayer p, @NonNull List<String> bars) {
-        for (String defaultBar : bars) {
-            BossBarLine bar = (BossBarLine) registeredBossBars.get(defaultBar);
-            if (bar.isConditionMet(p) && !bar.getPlayers().contains(p)) {
-                bar.addPlayer(p);
+    private void showBossBars(@NonNull TabPlayer p) {
+        for (BossBarLine bossbar : lineValues) {
+            if (bossbar.isConditionMet(p)) {
+                if (!bossbar.isAnnouncementBar() || bossbar.isBeingAnnounced()) {
+                    bossbar.addPlayer(p);
+                }
             }
         }
     }
 
     @Override
-    public @NotNull BossBar createBossBar(@NonNull String title, float progress, @NonNull BarColor color, @NonNull BarStyle style) {
+    public void onQuit(@NotNull TabPlayer disconnectedPlayer) {
+        for (BossBarLine line : lineValues) {
+            line.removePlayerRaw(disconnectedPlayer);
+        }
+    }
+
+    @NotNull
+    @Override
+    public String getFeatureName() {
+        return "BossBar";
+    }
+
+    // ------------------
+    // API Implementation
+    // ------------------
+
+    @Override
+    @NotNull
+    public BossBar createBossBar(@NonNull String title, float progress, @NonNull BarColor color, @NonNull BarStyle style) {
+        ensureActive();
         return createBossBar(title, String.valueOf(progress), color.toString(), style.toString());
     }
 
     @Override
-    public @NotNull BossBar createBossBar(@NonNull String title, @NonNull String progress, @NonNull String color, @NonNull String style) {
+    @NotNull
+    public BossBar createBossBar(@NonNull String title, @NonNull String progress, @NonNull String color, @NonNull String style) {
+        ensureActive();
         UUID id = UUID.randomUUID();
-        BossBar bar = new BossBarLine(this, id.toString(), null, color, style, title, progress, true);
+        BossBarLine bar = new BossBarLine(this, id.toString(), new BossBarDefinition(style, color, progress, title, true, null));
         registeredBossBars.put(id.toString(), bar);
-        lineValues = registeredBossBars.values().toArray(new BossBar[0]);
+        lineValues = registeredBossBars.values().toArray(new BossBarLine[0]);
         return bar;
     }
 
     @Override
     public BossBar getBossBar(@NonNull String name) {
+        ensureActive();
         return registeredBossBars.get(name);
     }
 
     @Override
-    public void toggleBossBar(me.neznamy.tab.api.@NonNull TabPlayer player, boolean sendToggleMessage) {
+    @NotNull
+    public Map<String, BossBar> getRegisteredBossBars() {
+        return Collections.unmodifiableMap(registeredBossBars);
+    }
+
+    @Override
+    public void removeBossBar(@NonNull String name) {
+        ensureActive();
+        BossBar bar = registeredBossBars.remove(name);
+        if (bar == null) throw new IllegalArgumentException("No registered BossBar found with name " + name);
+        lineValues = registeredBossBars.values().toArray(new BossBarLine[0]);
+        for (TabPlayer player : TAB.getInstance().getOnlinePlayers()) {
+            bar.removePlayer(player);
+            player.bossbarData.visibleBossBars.remove(bar);
+        }
+    }
+
+    @Override
+    public void removeBossBar(@NonNull BossBar bossBar) {
+        ensureActive();
+        BossBarLine bar = (BossBarLine) bossBar;
+        if (!registeredBossBars.remove(bar.getName(), bar)) {
+            throw new IllegalArgumentException("This bossbar (" + bar.getName() + ") is not registered.");
+        }
+        lineValues = registeredBossBars.values().toArray(new BossBarLine[0]);
+        for (TabPlayer player : TAB.getInstance().getOnlinePlayers()) {
+            bar.removePlayer(player);
+            player.bossbarData.visibleBossBars.remove(bar);
+        }
+    }
+
+    @Override
+    public void toggleBossBar(@NonNull me.neznamy.tab.api.TabPlayer player, boolean sendToggleMessage) {
+        ensureActive();
         setBossBarVisible(player, !hasBossBarVisible(player), sendToggleMessage);
     }
 
     @Override
-    public boolean hasBossBarVisible(me.neznamy.tab.api.@NonNull TabPlayer player) {
-        return visiblePlayers.contains(player);
+    public boolean hasBossBarVisible(@NonNull me.neznamy.tab.api.TabPlayer player) {
+        ensureActive();
+        return ((TabPlayer)player).bossbarData.visible;
     }
 
     @Override
-    public void setBossBarVisible(me.neznamy.tab.api.@NonNull TabPlayer p, boolean visible, boolean sendToggleMessage) {
+    public void setBossBarVisible(@NonNull me.neznamy.tab.api.TabPlayer p, boolean visible, boolean sendToggleMessage) {
+        ensureActive();
         TabPlayer player = (TabPlayer) p;
-        if (visiblePlayers.contains(player) == visible) return;
+        if (player.bossbarData.visible == visible) return;
         if (visible) {
-            visiblePlayers.add(player);
+            player.bossbarData.visible = true;
             detectBossBarsAndSend(player);
-            if (sendToggleMessage) player.sendMessage(toggleOnMessage, true);
-            if (rememberToggleChoice) {
-                if (hiddenByDefault) {
-                    if (!bossBarOffPlayers.contains(player.getName())) {
-                        bossBarOffPlayers.add(player.getName());
-                        savePlayers();
-                    }
+            if (sendToggleMessage) player.sendMessage(toggleOnMessage);
+            if (toggleManager != null) {
+                if (configuration.isHiddenByDefault()) {
+                    toggleManager.add(player);
                 } else {
-                    if (bossBarOffPlayers.remove(player.getName())) {
-                        savePlayers();
-                    }
+                    toggleManager.remove(player);
                 }
             }
         } else {
-            visiblePlayers.remove(player);
+            player.bossbarData.visible = false;
             for (BossBar l : lineValues) {
                 l.removePlayer(player);
             }
-            if (sendToggleMessage) player.sendMessage(toggleOffMessage, true);
-            if (rememberToggleChoice) {
-                if (hiddenByDefault) {
-                    if (bossBarOffPlayers.remove(player.getName())) {
-                        savePlayers();
-                    }
+            if (sendToggleMessage) player.sendMessage(toggleOffMessage);
+            if (toggleManager != null) {
+                if (configuration.isHiddenByDefault()) {
+                    toggleManager.remove(player);
                 } else {
-                    if (!bossBarOffPlayers.contains(player.getName())) {
-                        bossBarOffPlayers.add(player.getName());
-                        savePlayers();
-                    }
+                    toggleManager.add(player);
                 }
             }
         }
-        TAB.getInstance().getPlaceholderManager().getTabExpansion().setBossBarVisible(player, visible);
-    }
-
-    private void savePlayers() {
-        synchronized (bossBarOffPlayers) {
-            TAB.getInstance().getConfiguration().getPlayerDataFile().set("bossbar-off", new ArrayList<>(bossBarOffPlayers));
-        }
+        player.expansionData.setBossBarVisible(visible);
     }
 
     @Override
-    public void sendBossBarTemporarily(me.neznamy.tab.api.@NonNull TabPlayer player, @NonNull String bossBar, int duration) {
-        if (!hasBossBarVisible(player)) return;
+    public void sendBossBarTemporarily(@NonNull me.neznamy.tab.api.TabPlayer player, @NonNull String bossBar, int duration) {
+        ensureActive();
         BossBar line = registeredBossBars.get(bossBar);
         if (line == null) throw new IllegalArgumentException("No registered BossBar found with name " + bossBar);
-        TAB.getInstance().getCPUManager().runMeasuredTask(featureName, "Adding temporary BossBar", () -> line.addPlayer(player));
-        TAB.getInstance().getCPUManager().runTaskLater(duration*1000,
-                featureName, "Removing temporary BossBar", () -> line.removePlayer(player));
+        if (!hasBossBarVisible(player)) return;
+        customThread.execute(new TimedCaughtTask(TAB.getInstance().getCpu(), () -> line.addPlayer(player), getFeatureName(), "Adding temporary BossBar"));
+        customThread.executeLater(new TimedCaughtTask(TAB.getInstance().getCpu(), () -> {
+            if (((TabPlayer)player).isOnline()) line.removePlayer(player);
+        }, getFeatureName(), "Removing temporary BossBar"), duration*1000);
     }
 
     @Override
     public void announceBossBar(@NonNull String bossBar, int duration) {
-        BossBar line = registeredBossBars.get(bossBar);
+        ensureActive();
+        BossBarLine line = registeredBossBars.get(bossBar);
         if (line == null) throw new IllegalArgumentException("No registered BossBar found with name " + bossBar);
-        List<TabPlayer> players = Arrays.stream(TAB.getInstance().getOnlinePlayers()).filter(
-                this::hasBossBarVisible).collect(Collectors.toList());
-        TAB.getInstance().getCPUManager().runMeasuredTask(featureName, "Adding announced BossBar", () -> {
-            announcedBossBars.add(line);
-            announceEndTime = System.currentTimeMillis() + duration* 1000L;
-            for (TabPlayer all : players) {
-                if (((BossBarLine)line).isConditionMet(all)) line.addPlayer(all);
-            }
-        });
-        TAB.getInstance().getCPUManager().runTaskLater(duration*1000,
-                featureName, "Removing announced BossBar", () -> {
-            for (TabPlayer all : players) {
-                line.removePlayer(all);
-            }
-            announcedBossBars.remove(line);
-        });
+        if (!line.isAnnouncementBar()) throw new IllegalArgumentException("BossBar " + bossBar + " is not an announcement bar");
+        customThread.execute(new TimedCaughtTask(TAB.getInstance().getCpu(), () -> line.announce(duration), getFeatureName(), "Adding announced BossBar"));
+        customThread.executeLater(new TimedCaughtTask(TAB.getInstance().getCpu(), line::unAnnounce, getFeatureName(), "Removing announced BossBar"), duration*1000);
     }
 
     @Override
-    public void onLoginPacket(TabPlayer player) {
-        // Since 1.20.2, Login packet clears BossBars as well
-        if (player.getVersion().getNetworkId() >= ProtocolVersion.V1_20_2.getNetworkId()) {
-            for (BossBar bar : lineValues) {
-                if (bar.containsPlayer(player)) {
-                    ((BossBarLine)bar).sendToPlayerRaw(player);
-                }
+    @NotNull
+    public List<BossBar> getAnnouncedBossBars() {
+        return registeredBossBars.values().stream().filter(BossBarLine::isBeingAnnounced).collect(Collectors.toList());
+    }
+
+    @Override
+    @NotNull
+    public Object dump(@NotNull TabPlayer player) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("configuration", configuration.getSection().getMap());
+        map.put("bossbar conditions", new LinkedHashMap<String, Object>() {{
+            for (BossBarLine bar : lineValues) {
+                Map<String, Object> barMap = new LinkedHashMap<>();
+                barMap.put("display-condition", bar.getDisplayCondition() == null ? null : bar.getDisplayCondition().toShortFormat());
+                barMap.put("display-condition with placeholders parsed", bar.getDisplayCondition() == null ? null :
+                        TAB.getInstance().getPlaceholderManager().parsePlaceholders(bar.getDisplayCondition().toShortFormat(), player));
+                barMap.put("display-condition is null or met", bar.isConditionMet(player));
+                barMap.put("bossbar is displayed", bar.containsPlayer(player));
+                put(bar.getName(), barMap);
             }
-        }
+        }});
+        map.put("bossbars visible (= not toggled by user)", player.bossbarData.visible);
+        map.put("currently displayed bossbars", new LinkedHashMap<String, Object>() {{
+            for (Map.Entry<BossBarLine, BossBarLinePlayerProperties> line : player.bossbarData.visibleBossBars.entrySet()) {
+                LinkedHashMap<String, Object> barInfo = new LinkedHashMap<>();
+                BossBarLine bar = line.getKey();
+                BossBarLinePlayerProperties properties = line.getValue();
+                barInfo.put("text", properties.textProperty.get());
+                barInfo.put("progress", properties.progressProperty.get());
+                barInfo.put("color", properties.colorProperty.get());
+                barInfo.put("style", properties.styleProperty.get());
+                put(bar.getName(), barInfo);
+            }
+        }});
+        return map;
     }
 }
