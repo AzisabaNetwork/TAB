@@ -125,6 +125,9 @@ public class HeaderFooter extends RefreshableFeature implements HeaderFooterMana
         } else {
             footer = "";
         }
+        // Azisaba: remove lines of placeholders that returned "null"
+        header = header.replaceAll("\\nnull", "");
+        footer = footer.replaceAll("\\nnull", "");
         player.getTabList().setPlayerListHeaderFooter(headerCache.get(header), footerCache.get(footer));
     }
 
