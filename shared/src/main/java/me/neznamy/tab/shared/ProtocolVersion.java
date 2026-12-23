@@ -11,6 +11,27 @@ import org.jetbrains.annotations.NotNull;
 public enum ProtocolVersion {
 
     UNKNOWN,
+    V26_4_1 (779),
+    V26_4   (778),
+    V26_3   (777),
+    V26_2   (776),
+    V26_1_2 (775),
+    V26_1_1 (775),
+    V26_1   (775),
+    V1_21_11 (774),
+    V1_21_10 (773),
+    V1_21_9 (773),
+    V1_21_8 (772),
+    V1_21_7 (772),
+    V1_21_6 (771),
+    V1_21_5 (770),
+    V1_21_4 (769),
+    V1_21_3 (768),
+    V1_21_2 (768),
+    V1_21_1 (767),
+    V1_21   (767),
+    V1_20_6 (766),
+    V1_20_5 (766),
     V1_20_4 (765),
     V1_20_3 (765),
     V1_20_2 (764),
@@ -75,16 +96,13 @@ public enum ProtocolVersion {
     V1_4_7  (51),
     V1_4_6  (51);
 
-    /** Newest MC version this plugin jar knows */
-    public static final ProtocolVersion LATEST_KNOWN_VERSION = V1_20_4;
+    /** Array to iterate over to prevent new array creation each time */
+    private static final ProtocolVersion[] VALUES = values();
 
     /** Version's network id found at <a href="https://wiki.vg/Protocol_version_numbers">wiki.vg</a> */
     private final int networkId;
 
-    /** Version's minor version, such as 16 for 1.16.x. Allowing override to
-     * set minor version of UNKNOWN_SERVER_VERSION value to value from package to fix compatibility
-     * with server forks that set bukkit version field value to "Unknown".
-     */
+    /** Version's minor version, such as 16 for 1.16.x */
     private final int minorVersion;
 
     /** Version's friendly name displayed in %player-version% placeholder */
@@ -98,7 +116,11 @@ public enum ProtocolVersion {
      */
     ProtocolVersion(int networkId) {
         this.networkId = networkId;
-        minorVersion = Integer.parseInt(toString().split("_")[1]);
+        if (toString().startsWith("V1_")) {
+            minorVersion = Integer.parseInt(toString().split("_")[1]);
+        } else {
+            minorVersion = Integer.parseInt(toString().split("_")[0].substring(1));
+        }
         friendlyName = toString().substring(1).replace("_", ".");
     }
 
@@ -109,16 +131,6 @@ public enum ProtocolVersion {
         networkId = 999;
         minorVersion = 99;
         friendlyName = "Unknown";
-    }
-
-    /**
-     * Returns {@code true} if this version supports RGB codes,
-     * {@code false} if not.
-     *
-     * @return {@code true} if supports, {@code false} if not
-     */
-    public boolean supportsRGB() {
-        return minorVersion >= 16;
     }
 
     /**
@@ -145,7 +157,7 @@ public enum ProtocolVersion {
      * @return  version from given network id
      */
     public static @NotNull ProtocolVersion fromNetworkId(int networkId) {
-        for (ProtocolVersion v : values()) {
+        for (ProtocolVersion v : VALUES) {
             if (networkId == v.networkId) return v;
         }
         return UNKNOWN;

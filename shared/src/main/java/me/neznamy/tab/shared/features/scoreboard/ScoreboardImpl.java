@@ -2,31 +2,34 @@ package me.neznamy.tab.shared.features.scoreboard;
 
 import lombok.Getter;
 import lombok.NonNull;
-import me.neznamy.tab.shared.Property;
-import me.neznamy.tab.shared.TabConstants;
-import me.neznamy.tab.shared.chat.SimpleComponent;
-import me.neznamy.tab.shared.features.types.Refreshable;
-import me.neznamy.tab.shared.features.types.TabFeature;
 import me.neznamy.tab.api.scoreboard.Line;
+import me.neznamy.tab.shared.Property;
+import me.neznamy.tab.shared.TAB;
+import me.neznamy.tab.shared.TabConstants;
+import me.neznamy.tab.shared.chat.component.TabComponent;
+import me.neznamy.tab.shared.cpu.ThreadExecutor;
+import me.neznamy.tab.shared.features.scoreboard.ScoreboardConfiguration.ScoreboardDefinition;
+import me.neznamy.tab.shared.features.scoreboard.lines.ScoreboardLineHolder;
+import me.neznamy.tab.shared.features.types.Conditional;
+import me.neznamy.tab.shared.features.types.CustomThreaded;
+import me.neznamy.tab.shared.features.types.RefreshableFeature;
+import me.neznamy.tab.shared.placeholders.conditions.Condition;
 import me.neznamy.tab.shared.platform.Scoreboard;
 import me.neznamy.tab.shared.platform.TabPlayer;
-import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.features.scoreboard.lines.*;
-import me.neznamy.tab.shared.placeholders.conditions.Condition;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A class representing a scoreboard configured in config
  */
 @Getter
-public class ScoreboardImpl extends TabFeature implements me.neznamy.tab.api.scoreboard.Scoreboard, Refreshable {
-
-    private final String featureName = "Scoreboard";
-    private final String refreshDisplayName = "Updating Scoreboard title";
-    private final String titleProperty = Property.randomName();
+public class ScoreboardImpl extends RefreshableFeature implements me.neznamy.tab.api.scoreboard.Scoreboard,
+        CustomThreaded, Conditional {
 
     //scoreboard manager
     private final ScoreboardManagerImpl manager;
@@ -40,11 +43,14 @@ public class ScoreboardImpl extends TabFeature implements me.neznamy.tab.api.sco
     //display condition
     private Condition displayCondition;
 
+    /** Flag tracking whether this scoreboard was made using API or not */
+    private final boolean api;
+
     //lines of scoreboard
     private final List<Line> lines = new ArrayList<>();
 
     //players currently seeing this scoreboard
-    private final Set<TabPlayer> players = Collections.newSetFromMap(new WeakHashMap<>());
+    private final Set<TabPlayer> players = Collections.newSetFromMap(new ConcurrentHashMap<>());
 
     /**
      * Constructs new instance with given parameters and registers lines to feature manager
@@ -53,19 +59,14 @@ public class ScoreboardImpl extends TabFeature implements me.neznamy.tab.api.sco
      *          scoreboard manager
      * @param   name
      *          name of this scoreboard
-     * @param   title
-     *          scoreboard title
-     * @param   lines
-     *          lines of scoreboard
-     * @param   displayCondition
-     *          display condition
+     * @param   definition
+     *          Scoreboard properties
      */
-    public ScoreboardImpl(@NonNull ScoreboardManagerImpl manager, @NonNull String name, @NonNull String title,
-                          @NonNull List<String> lines, @Nullable String displayCondition) {
-        this(manager, name, title, lines, false);
-        this.displayCondition = Condition.getCondition(displayCondition);
-        if (this.displayCondition != null) {
-            manager.addUsedPlaceholder(TabConstants.Placeholder.condition(this.displayCondition.getName()));
+    public ScoreboardImpl(@NonNull ScoreboardManagerImpl manager, @NonNull String name, @NonNull ScoreboardDefinition definition) {
+        this(manager, name, definition, false);
+        displayCondition = TAB.getInstance().getPlaceholderManager().getConditionManager().getByNameOrExpression(definition.getDisplayCondition());
+        if (displayCondition != null) {
+            manager.addUsedPlaceholder(displayCondition.getPlaceholderIdentifier());
         }
     }
 
@@ -76,59 +77,23 @@ public class ScoreboardImpl extends TabFeature implements me.neznamy.tab.api.sco
      *          scoreboard manager
      * @param   name
      *          name of this scoreboard
-     * @param   title
-     *          scoreboard title
-     * @param   lines
-     *          lines of scoreboard
-     * @param   dynamicLinesOnly
-     *          Whether this scoreboard should only use dynamic lines or not
+     * @param   definition
+     *          Scoreboard properties
+     * @param   api
+     *          Whether this scoreboard was created using API or not
      */
-    public ScoreboardImpl(@NonNull ScoreboardManagerImpl manager, @NonNull String name, @NonNull String title,
-                          @NonNull List<String> lines, boolean dynamicLinesOnly) {
+    public ScoreboardImpl(@NonNull ScoreboardManagerImpl manager, @NonNull String name, @NonNull ScoreboardDefinition definition, boolean api) {
         this.manager = manager;
         this.name = name;
-        this.title = title;
-        for (int i=0; i<lines.size(); i++) {
-            ScoreboardLine score;
-            if (dynamicLinesOnly) {
-                score = new StableDynamicLine(this, i+1, lines.get(i));
-            } else {
-                score = registerLine(i+1, lines.get(i));
-            }
-            this.lines.add(score);
+        this.api = api;
+        title = definition.getTitle();
+        for (int i = 0; i< definition.getLines().size(); i++) {
+            String line = definition.getLines().get(i);
+            if (line == null) line = "";
+            ScoreboardLineHolder score = new ScoreboardLineHolder(this, line, i+1);
+            lines.add(score);
             TAB.getInstance().getFeatureManager().registerFeature(TabConstants.Feature.scoreboardLine(name, i), score);
         }
-    }
-
-    /**
-     * Registers line with given text and line number
-     *
-     * @param   lineNumber
-     *          ID of line
-     * @param   text
-     *          text to display
-     * @return  most optimal line from provided text
-     */
-    private @NotNull ScoreboardLine registerLine(int lineNumber, @Nullable String text) {
-        if (text == null) return new LongLine(this, lineNumber, "");
-        if (text.startsWith("Long|")) {
-            return new LongLine(this, lineNumber, text.substring(5));
-        }
-        if (text.contains("%")) {
-            return new StableDynamicLine(this, lineNumber, text);
-        }
-        return new LongLine(this, lineNumber, text);
-    }
-
-    /**
-     * Returns true if condition is null or is met, false otherwise
-     *
-     * @param   p
-     *          player to check
-     * @return  true if condition is null or is met, false otherwise
-     */
-    public boolean isConditionMet(@NonNull TabPlayer p) {
-        return displayCondition == null || displayCondition.isMet(p);
     }
 
     /**
@@ -139,30 +104,23 @@ public class ScoreboardImpl extends TabFeature implements me.neznamy.tab.api.sco
      *          Player to send this scoreboard to
      */
     public void addPlayer(@NonNull TabPlayer p) {
-        if (players.contains(p)) return; //already registered
-        p.setProperty(this, titleProperty, title);
+        if (p.scoreboardData.activeScoreboard == this) return; // already registered
+        p.scoreboardData.titleProperty = new Property(this, p, title);
         p.getScoreboard().registerObjective(
                 ScoreboardManagerImpl.OBJECTIVE_NAME,
-                p.getProperty(titleProperty).updateAndGet(),
+                manager.getCache().get(p.scoreboardData.titleProperty.get()),
                 Scoreboard.HealthDisplay.INTEGER,
-                new SimpleComponent("")
+                TabComponent.empty()
         );
-        p.getScoreboard().setDisplaySlot(Scoreboard.DisplaySlot.SIDEBAR, ScoreboardManagerImpl.OBJECTIVE_NAME);
+        if (p.scoreboardData.otherPluginScoreboard == null) {
+            p.getScoreboard().setDisplaySlot(ScoreboardManagerImpl.OBJECTIVE_NAME, Scoreboard.DisplaySlot.SIDEBAR);
+        }
         for (Line s : lines) {
-            ((ScoreboardLine)s).register(p);
+            ((ScoreboardLineHolder)s).register(p);
         }
         players.add(p);
-        manager.getActiveScoreboards().put(p, this);
-        recalculateScores(p);
-        TAB.getInstance().getPlaceholderManager().getTabExpansion().setScoreboardName(p, name);
-    }
-
-    @Override
-    public void unregister() {
-        for (TabPlayer all : players.toArray(new TabPlayer[0])) {
-            removePlayer(all);
-        }
-        players.clear();
+        p.scoreboardData.activeScoreboard = this;
+        p.expansionData.setScoreboardName(name);
     }
 
     /**
@@ -172,93 +130,120 @@ public class ScoreboardImpl extends TabFeature implements me.neznamy.tab.api.sco
      *          Player to unregister
      */
     public void removePlayer(@NonNull TabPlayer p) {
-        if (!players.remove(p)) return; //not registered
+        if (p.scoreboardData.activeScoreboard != this) return; // not registered
         p.getScoreboard().unregisterObjective(ScoreboardManagerImpl.OBJECTIVE_NAME);
-        for (Line line : lines) {
-            if (((ScoreboardLine)line).isShownTo(p))
-                p.getScoreboard().unregisterTeam(((ScoreboardLine)line).getTeamName());
+        for (Line l : lines) {
+            p.getScoreboard().unregisterTeam(((ScoreboardLineHolder) l).getTeamName());
         }
-        manager.getActiveScoreboards().remove(p);
-        TAB.getInstance().getPlaceholderManager().getTabExpansion().setScoreboardName(p, "");
+        players.remove(p);
+        p.scoreboardData.activeScoreboard = null;
+        p.scoreboardData.titleProperty = null;
+        p.scoreboardData.lineProperties.clear();
+        p.expansionData.setScoreboardName("");
+    }
+
+    @NotNull
+    @Override
+    public String getRefreshDisplayName() {
+        return "Updating Scoreboard title";
     }
 
     @Override
     public void refresh(@NotNull TabPlayer refreshed, boolean force) {
-        if (!players.contains(refreshed)) return;
+        if (refreshed.scoreboardData.activeScoreboard != this) return; //player has different scoreboard displayed
         refreshed.getScoreboard().updateObjective(
                 ScoreboardManagerImpl.OBJECTIVE_NAME,
-                refreshed.getProperty(titleProperty).updateAndGet(),
+                manager.getCache().get(refreshed.scoreboardData.titleProperty.updateAndGet()),
                 Scoreboard.HealthDisplay.INTEGER,
-                new SimpleComponent("")
+                TabComponent.empty()
         );
-    }
-
-    @Override
-    public void setTitle(@NonNull String title) {
-        this.title = title;
-        for (TabPlayer p : players) {
-            p.setProperty(this, titleProperty, title);
-            refresh(p, false);
-        }
-    }
-
-    @Override
-    public void addLine(@NonNull String text) {
-        StableDynamicLine line = new StableDynamicLine(this, lines.size()+1, text);
-        TAB.getInstance().getFeatureManager().registerFeature(TabConstants.Feature.scoreboardLine(name, lines.size()), line);
-        lines.add(line);
-        for (TabPlayer p : players) {
-            line.register(p);
-            recalculateScores(p);
-        }
-    }
-
-    @Override
-    public void removeLine(int index) {
-        if (index < 0 || index >= lines.size()) throw new IndexOutOfBoundsException("Index " + index + " is out of range (0 - " + (lines.size()-1) + ")");
-        ScoreboardLine line = (ScoreboardLine) lines.get(index);
-        lines.remove(line);
-        for (TabPlayer p : players) {
-            line.unregister(p);
-            recalculateScores(p);
-        }
-        TAB.getInstance().getFeatureManager().unregisterFeature(TabConstants.Feature.scoreboardLine(name, index));
-    }
-
-    /**
-     * Recalculate scores for each line if using numbers. This takes into
-     * consideration lines that are not visible.
-     *
-     * @param   p
-     *          Player to recalculate scores for
-     */
-    public void recalculateScores(@NonNull TabPlayer p) {
-        if (!manager.isUsingNumbers()) return;
-        List<Line> linesReversed = new ArrayList<>(lines);
-        Collections.reverse(linesReversed);
-        int score = manager.getStaticNumber();
-        for (Line line : linesReversed) {
-            Property pr = p.getProperty(((ScoreboardLine) line).getTextProperty());
-            if (pr.getCurrentRawValue().isEmpty() || (!pr.getCurrentRawValue().isEmpty() && !pr.get().isEmpty())) {
-                p.getScoreboard().setScore(
-                        ScoreboardManagerImpl.OBJECTIVE_NAME,
-                        ((ScoreboardLine)line).getPlayerName(p),
-                        score++,
-                        null, // Makes no sense for TAB
-                        ((ScoreboardLine) line).getScoreRefresher().getNumberFormat(p)
-                );
-            }
-        }
     }
 
     /**
      * Removes this player from list of players who can see it.
-     * Used on Login packet which clears all scoreboards.
      *
      * @param   player
      *          Player to remove from set
      */
     public void removePlayerFromSet(@NonNull TabPlayer player) {
         players.remove(player);
+    }
+
+    @NotNull
+    @Override
+    public String getFeatureName() {
+        return manager.getFeatureName();
+    }
+
+    // ------------------
+    // API Implementation
+    // ------------------
+
+    @Override
+    public void setTitle(@NonNull String title) {
+        ensureActive();
+        this.title = title;
+        for (TabPlayer p : players) {
+            p.scoreboardData.titleProperty.changeRawValue(title);
+            p.getScoreboard().updateObjective(
+                    ScoreboardManagerImpl.OBJECTIVE_NAME,
+                    manager.getCache().get(p.scoreboardData.titleProperty.get()),
+                    Scoreboard.HealthDisplay.INTEGER,
+                    TabComponent.empty()
+            );
+        }
+    }
+
+    @Override
+    public void addLine(@NonNull String text) {
+        ensureActive();
+        ScoreboardLineHolder line = new ScoreboardLineHolder(this, text, lines.size()+1);
+        TAB.getInstance().getFeatureManager().registerFeature(TabConstants.Feature.scoreboardLine(name, lines.size()), line);
+        lines.add(line);
+        for (TabPlayer p : players) {
+            line.register(p);
+        }
+    }
+
+    @Override
+    public void removeLine(int index) {
+        ensureActive();
+        if (index < 0 || index >= lines.size()) throw new IndexOutOfBoundsException("Index " + index + " is out of range (0 - " + (lines.size()-1) + ")");
+        ScoreboardLineHolder line = (ScoreboardLineHolder) lines.get(index);
+        lines.remove(line);
+        for (TabPlayer p : players) {
+            line.unregister(p);
+        }
+        TAB.getInstance().getFeatureManager().unregisterFeature(TabConstants.Feature.scoreboardLine(name, index));
+    }
+
+    @Override
+    public void setLines(@NonNull List<String> newLines) {
+        ensureActive();
+        int commonSize = Math.min(lines.size(), newLines.size());
+        for (int i = 0; i < commonSize; i++) {
+            String newText = newLines.get(i) == null ? "" : newLines.get(i);
+            if (!lines.get(i).getText().equals(newText))
+                lines.get(i).setText(newText);
+        }
+        for (int i = lines.size() - 1; i >= commonSize; i--)
+            removeLine(i);
+        for (int i = commonSize; i < newLines.size(); i++)
+            addLine(newLines.get(i) == null ? "" : newLines.get(i));
+    }
+
+    @Override
+    public void unregister() {
+        ensureActive();
+        for (TabPlayer all : players.toArray(new TabPlayer[0])) {
+            removePlayer(all);
+        }
+        players.clear();
+    }
+
+    @Override
+    @NotNull
+    public ThreadExecutor getCustomThread() {
+        return manager.getCustomThread();
     }
 }

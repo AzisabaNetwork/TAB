@@ -1,14 +1,16 @@
 package me.neznamy.tab.shared.features.sorting.types;
 
-import java.util.LinkedHashMap;
-
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
-import me.neznamy.tab.shared.chat.EnumChatFormat;
-import me.neznamy.tab.shared.platform.TabPlayer;
 import me.neznamy.tab.shared.TAB;
+import me.neznamy.tab.shared.chat.EnumChatFormat;
 import me.neznamy.tab.shared.features.sorting.Sorting;
+import me.neznamy.tab.shared.placeholders.PlaceholderReference;
+import me.neznamy.tab.shared.platform.TabPlayer;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.LinkedHashMap;
 
 /**
  * Abstract class for sorting types.
@@ -16,18 +18,21 @@ import org.jetbrains.annotations.NotNull;
 @RequiredArgsConstructor
 public abstract class SortingType {
 
+    /** Number to add to / subtract from to prevent incorrect sorting with negative values */
+    protected static final int DEFAULT_NUMBER = Integer.MAX_VALUE / 2;
+
     /** Sorting feature */
+    @NotNull
     protected final Sorting sorting;
 
     /** Display name of this sorting type */
     @Getter
+    @NotNull
     private final String displayName;
-
-    /** Number to add to / subtract from to prevent incorrect sorting with negative values */
-    protected final int DEFAULT_NUMBER = Integer.MAX_VALUE / 2;
     
     /** Placeholder to sort by, if sorting type uses it */
-    protected String sortingPlaceholder;
+    @Nullable
+    protected PlaceholderReference sortingPlaceholder;
 
     /**
      * Constructs new instance with given parameter
@@ -35,14 +40,14 @@ public abstract class SortingType {
      * @param   sortingPlaceholder
      *          placeholder to sort by
      */
-    protected SortingType(Sorting sorting, String displayName, String sortingPlaceholder) {
+    protected SortingType(@NotNull Sorting sorting, @NotNull String displayName, @NotNull String sortingPlaceholder) {
         this.sorting = sorting;
         this.displayName = displayName;
         if (!sortingPlaceholder.startsWith("%") || !sortingPlaceholder.endsWith("%")) {
             TAB.getInstance().getConfigHelper().startup().invalidSortingPlaceholder(sortingPlaceholder, this);
         } else {
             sorting.addUsedPlaceholder(sortingPlaceholder);
-            this.sortingPlaceholder = sortingPlaceholder;
+            this.sortingPlaceholder = TAB.getInstance().getPlaceholderManager().getPlaceholderReference(sortingPlaceholder);
         }
     }
     
@@ -53,9 +58,10 @@ public abstract class SortingType {
      *          player to set placeholders for
      * @return  text with replaced placeholders
      */
-    protected String setPlaceholders(TabPlayer player) {
+    @NotNull
+    protected String setPlaceholders(@NotNull TabPlayer player) {
         if (sortingPlaceholder == null) return "";
-        return TAB.getInstance().getPlaceholderManager().getPlaceholder(sortingPlaceholder).set(sortingPlaceholder, player);
+        return sortingPlaceholder.getHandle().parse(player);
     }
 
     /**
@@ -65,7 +71,8 @@ public abstract class SortingType {
      *          Configured sorting values
      * @return  Converted map with priorities
      */
-    protected LinkedHashMap<String, Integer> convertSortingElements(String[] elements) {
+    @NotNull
+    protected LinkedHashMap<String, Integer> convertSortingElements(@NotNull String[] elements) {
         LinkedHashMap<String, Integer> sortedGroups = new LinkedHashMap<>();
         int index = 1;
         for (String element : elements) {
@@ -79,27 +86,30 @@ public abstract class SortingType {
 
     /**
      * Compresses a number to ### format, where # is a character symbol representing
-     * a number in a base of 65536. The first two represent the whole part, the third one decimal part.
+     * a number in a base of 65534. The first two represent the whole part, the third one decimal part.
      * The maximum number it will work properly with is {@link Integer#MAX_VALUE}.
      *
      * @param   number
      *          Number to convert
-     * @return  3 characters long String of converted number with a base of 65536.
+     * @return  3 characters long String of converted number with a base of 65534.
      */
+    @NotNull
     public String compressNumber(double number) {
         int wholePart = (int) number;
-        char decimalChar = (char) ((number - wholePart) * (Character.MAX_VALUE - 1));
+        int base = Character.MAX_VALUE - 1;
+        char decimalChar = (char) ((number - wholePart) * base);
         // The \ symbol breaks json syntax, skip it (and reduce range) (why is it not being escaped by json writer?)
         if (decimalChar >= '\\') decimalChar++;
         StringBuilder sb = new StringBuilder();
         while (wholePart > 0) {
-            char digit = (char) (wholePart % (Character.MAX_VALUE - 1));
+            char digit = (char) (wholePart % base);
             if (digit >= '\\') digit++;
-            sb.append(digit);
-            wholePart /= Character.MAX_VALUE;
+            sb.insert(0, digit);
+            wholePart /= base;
         }
-        sb.reverse();
-        if (sb.length() == 1) sb.insert(0, (char) 0); // Avoid a single # if number is < 65535
+        while (sb.length() < 2) {
+            sb.insert(0, (char) 0); // Avoid a single # if number is < base
+        }
         sb.append(decimalChar);
         return sb.toString();
     }
@@ -108,8 +118,6 @@ public abstract class SortingType {
      * Parses double in given string and returns it.
      * Returns second argument if string is not valid and prints a console warn.
      *
-     * @param   placeholder
-     *          Raw placeholder, used in error message
      * @param   output
      *          string to parse
      * @param   defaultValue
@@ -118,11 +126,11 @@ public abstract class SortingType {
      *          Player name used in error message
      * @return  parsed double or {@code defaultValue} if input is invalid
      */
-    public double parseDouble(@NotNull String placeholder, @NotNull String output, double defaultValue, TabPlayer player) {
+    public double parseDouble(@NotNull String output, double defaultValue, @NotNull TabPlayer player) {
         try {
             return Double.parseDouble(output.replace(",", "."));
         } catch (NumberFormatException e) {
-            TAB.getInstance().getConfigHelper().runtime().invalidInputForNumericSorting(this, placeholder, output, player);
+            TAB.getInstance().getConfigHelper().runtime().invalidInputForNumericSorting(this, sortingPlaceholder.getIdentifier(), output, player);
             return defaultValue;
         }
     }
@@ -135,4 +143,14 @@ public abstract class SortingType {
      * @return  an as-short-as-possible character sequence for unique sorting
      */
     public abstract String getChars(@NotNull TabPlayer p);
+
+    /**
+     * Returns user-friendly output of the sorting type with a note for dumping.
+     *
+     * @param   p
+     *          player to get value for
+     * @return  value used for sorting
+     */
+    @NotNull
+    public abstract String getReturnedValue(@NotNull TabPlayer p);
 }

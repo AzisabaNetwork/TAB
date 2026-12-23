@@ -2,8 +2,8 @@ package me.neznamy.tab.shared;
 
 import lombok.Getter;
 import me.neznamy.tab.api.event.TabEvent;
-import me.neznamy.tab.shared.chat.EnumChatFormat;
-import me.neznamy.tab.shared.chat.SimpleComponent;
+import me.neznamy.tab.shared.chat.TabTextColor;
+import me.neznamy.tab.shared.chat.component.TabTextComponent;
 import me.neznamy.tab.shared.platform.TabPlayer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -116,15 +116,15 @@ public class ErrorManager {
             try (BufferedWriter buf = new BufferedWriter(new FileWriter(file, true))) {
                 if (message != null) {
                     if (file.length() < TabConstants.MAX_LOG_SIZE)
-                        buf.write(dateFormat.format(new Date()) + "[TAB v" + TabConstants.PLUGIN_VERSION + "] " + EnumChatFormat.decolor(message) + System.lineSeparator());
-                    if (intoConsoleToo || TAB.getInstance().getConfiguration().isDebugMode())
-                        TAB.getInstance().getPlatform().logWarn(new SimpleComponent(message));
+                        buf.write(dateFormat.format(new Date()) + "[TAB v" + ProjectVariables.PLUGIN_VERSION + "] " + message + System.lineSeparator());
+                    if (intoConsoleToo || TAB.getInstance().getConfiguration().getConfig().isDebugMode())
+                        TAB.getInstance().getPlatform().logWarn(new TabTextComponent(message, TabTextColor.RED));
                 }
                 for (String line : error) {
                     if (file.length() < TabConstants.MAX_LOG_SIZE)
                         buf.write(dateFormat.format(new Date()) + line + System.lineSeparator());
-                    if (intoConsoleToo || TAB.getInstance().getConfiguration().isDebugMode())
-                        TAB.getInstance().getPlatform().logWarn(new SimpleComponent(line));
+                    if (intoConsoleToo || TAB.getInstance().getConfiguration().getConfig().isDebugMode())
+                        TAB.getInstance().getPlatform().logWarn(new TabTextComponent(line, TabTextColor.RED));
                 }
             }
         } catch (IOException ex) {
@@ -134,9 +134,18 @@ public class ErrorManager {
             lines.add("Original error: " + message);
             lines.addAll(error);
             for (String line : lines) {
-                TAB.getInstance().getPlatform().logWarn(new SimpleComponent(line));
+                TAB.getInstance().getPlatform().logWarn(new TabTextComponent(line, TabTextColor.RED));
             }
         }
+    }
+
+    @NotNull
+    private Throwable getRootCause(@NotNull Throwable throwable) {
+        Throwable rootCause = throwable;
+        while (rootCause.getCause() != null) {
+            rootCause = rootCause.getCause();
+        }
+        return rootCause;
     }
 
     /**
@@ -219,27 +228,13 @@ public class ErrorManager {
     }
 
     /**
-     * Prints error message when attempting to send plugin message to player
-     * who is not connected to any server.
-     *
-     * @param   player
-     *          Player message was attempted to be sent to
-     * @param   message
-     *          Message that failed to deliver
-     */
-    public void noServerPluginMessage(@NotNull TabPlayer player, byte[] message) {
-        printError("Skipped plugin message send to " + player.getName() + ", because player is not " +
-                "connected to any server (message=" + new String(message) + ")", Collections.emptyList(), false, errorLog);
-    }
-
-    /**
      * Prints error message when RedidSupport received message with unknown action.
      *
      * @param   action
      *          Message action
      */
-    public void unknownRedisMessage(@NotNull String action) {
-        printError("RedisSupport received unknown action: \"" + action +
+    public void unknownProxyMessage(@NotNull String action) {
+        printError("ProxySupport received unknown action: \"" + action +
                 "\". Does it come from a feature enabled on another proxy, but not here?",
                 Collections.emptyList(), false, errorLog);
     }
@@ -254,7 +249,7 @@ public class ErrorManager {
      */
     public void mineSkinDownloadError(@NotNull String id, @NotNull Throwable t) {
         printError("Failed to download skin \"" + id + "\" from MineSkin: " + t.getMessage(),
-                t, true, errorLog);
+                Collections.emptyList(), true, errorLog);
     }
 
     /**
@@ -267,7 +262,7 @@ public class ErrorManager {
      */
     public void playerSkinDownloadError(@NotNull String name, @NotNull Throwable t) {
         printError("Failed to download skin of player \"" + name + "\": " + t.getMessage(),
-                t, true, errorLog);
+                Collections.emptyList(), true, errorLog);
     }
 
     /**
@@ -280,33 +275,7 @@ public class ErrorManager {
      */
     public void textureSkinDownloadError(@NotNull String texture, @NotNull Throwable t) {
         printError("Failed to download skin from texture \"" + texture + "\": " + t.getMessage(),
-                t, true, errorLog);
-    }
-
-    /**
-     * Prints warn if player is not in plugin's scoreboard.
-     *
-     * @param   player
-     *          Player who was in the wrong scoreboard
-     */
-    public void playerInWrongScoreboard(@NotNull TabPlayer player) {
-        printError("Player " + player.getName() + " was in a different scoreboard " +
-                "than expected. This means another plugin changed player's scoreboard.",
-                Collections.emptyList(), false, errorLog);
-    }
-
-    /**
-     * Prints error message if armor stand manager of player is unexpectedly {@code null}.
-     *
-     * @param   player
-     *          Player with null armor stand manager
-     * @param   action
-     *          Action during which armor stand manager was null
-     */
-    public void armorStandNull(@NotNull TabPlayer player, @NotNull String action) {
-        TAB.getInstance().getErrorManager().printError("ArmorStandManager of player " + player.getName() +
-                " is null when trying to process " + action + ", which is unexpected. Online = " + player.isOnline() +
-                ", loaded = " + player.isLoaded(), Collections.emptyList(), false, errorLog);
+                Collections.emptyList(), true, errorLog);
     }
 
     /**
@@ -320,13 +289,25 @@ public class ErrorManager {
     }
 
     /**
+     * Prints error message if a MySQL connection fails.
+     *
+     * @param   t
+     *          Thrown error
+     */
+    public void mysqlConnectionFailed(@NotNull Throwable t) {
+        Throwable root = getRootCause(t);
+        printError("Failed to connect to MySQL: " + root.getClass().getName() + ": " + root.getMessage(), Collections.emptyList(), true, errorLog);
+    }
+
+    /**
      * Prints error message if a MySQL query fails.
      *
      * @param   t
      *          Thrown error
      */
     public void mysqlQueryFailed(@NotNull Throwable t) {
-        printError("Failed to execute MySQL query", t, false, errorLog);
+        Throwable root = getRootCause(t);
+        printError("Failed to execute MySQL query due to error: " + root.getClass().getName() + ": " + root.getMessage(), Collections.emptyList(), false, errorLog);
     }
 
     /**
@@ -343,5 +324,23 @@ public class ErrorManager {
         for (Throwable exception : exceptions) {
             printError("#" + i++ + ": \n", exception, false, errorLog);
         }
+    }
+
+    public void redisBungeeMessageSendFail(@NotNull Exception e) {
+        printError("Failed to deliver message through RedisBungee due to an error ", e, false, errorLog);
+    }
+
+    public void redisBungeeRegisterFail(@NotNull Exception e) {
+        printError("Failed to register TAB channel in RedisBungee due to an error ", e, false, errorLog);
+    }
+
+    /**
+     * Prints anti-override message into anti-override.log file
+     *
+     * @param   message
+     *          message to print
+     */
+    public void logAntiOverride(@NotNull String message) {
+        printError(message, Collections.emptyList(), false, antiOverrideLog);
     }
 }

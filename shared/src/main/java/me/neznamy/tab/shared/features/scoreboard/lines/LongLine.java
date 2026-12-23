@@ -1,12 +1,18 @@
 package me.neznamy.tab.shared.features.scoreboard.lines;
 
 import lombok.NonNull;
+import lombok.RequiredArgsConstructor;
 import me.neznamy.tab.shared.Limitations;
-import me.neznamy.tab.shared.Property;
-import me.neznamy.tab.shared.chat.rgb.RGBUtils;
+import me.neznamy.tab.shared.ProtocolVersion;
+import me.neznamy.tab.shared.TAB;
+import me.neznamy.tab.shared.chat.TabTextColor;
+import me.neznamy.tab.shared.features.scoreboard.ScoreboardManagerImpl;
+import me.neznamy.tab.shared.features.scoreboard.ScoreboardPlayerData;
+import me.neznamy.tab.shared.platform.Scoreboard;
 import me.neznamy.tab.shared.platform.TabPlayer;
-import me.neznamy.tab.shared.features.scoreboard.ScoreboardImpl;
 import org.jetbrains.annotations.NotNull;
+
+import java.util.Collections;
 
 /**
  * Line using all 3 values - prefix, name and suffix. Line may flicker when placeholder changes value.
@@ -15,80 +21,129 @@ import org.jetbrains.annotations.NotNull;
  *   1.8.x - 1.12.x: up to 66 characters
  *   1.13+: unlimited
  */
-public class LongLine extends ScoreboardLine {
+@RequiredArgsConstructor
+public class LongLine implements ScoreboardLine {
 
-    private final String nameProperty = Property.randomName();
+    /** Holder of this line */
+    @NotNull
+    private final ScoreboardLineHolder holder;
 
-    /**
-     * Constructs new instance with given parameters
-     *
-     * @param   parent
-     *          scoreboard this line belongs to
-     * @param   lineNumber
-     *          ID of this line
-     * @param   text
-     *          line text
-     */
-    public LongLine(@NonNull ScoreboardImpl parent, int lineNumber, @NonNull String text) {
-        super(parent, lineNumber, text);
+    @Override
+    public void register(@NotNull TabPlayer player) {
+        ScoreboardPlayerData.LineProperties properties = player.scoreboardData.lineProperties.get(holder);
+        if (properties.textProperty.get().isEmpty() && properties.numberFormatProperty.get().isEmpty()) {
+            return;
+        }
+        if (player.getVersion().getMinorVersion() >= 13 && !TAB.getInstance().getConfiguration().getConfig().isPacketEventsCompensation()) {
+            holder.updateTeam(player, properties.textProperty.get(), "");
+            holder.setScore(player, holder.getForcedPlayerNameStart());
+        } else {
+            String[] values = splitText(
+                    holder.getForcedPlayerNameStart(),
+                    holder.getParent().getManager().getCache().get(properties.textProperty.get()).toLegacyText(),
+                    player.getVersion().getNetworkId() >= ProtocolVersion.V1_8.getNetworkId() ? Limitations.SCOREBOARD_SCORE_LENGTH_1_8 : Limitations.SCOREBOARD_SCORE_LENGTH_1_7
+            );
+            properties.scoreName = values[1];
+            updateTeam(player, values);
+            holder.setScore(player, values[1]);
+        }
     }
 
     @Override
-    public void refresh(@NotNull TabPlayer refreshed, boolean force) {
-        if (!parent.getPlayers().contains(refreshed)) return; //player has different scoreboard displayed
-        if (refreshed.getProperty(textProperty).update()) {
-            if (refreshed.getVersion().getMinorVersion() >= 13) {
-                updateTeam(refreshed, refreshed.getProperty(textProperty).get(), "");
+    public void refresh(@NotNull TabPlayer player) {
+        if (player.scoreboardData.activeScoreboard != holder.getParent()) return; // Player has different scoreboard displayed
+        ScoreboardPlayerData.LineProperties properties = player.scoreboardData.lineProperties.get(holder);
+        boolean textUpdated = properties.textProperty.update();
+        boolean numberFormatUpdated = properties.numberFormatProperty.update();
+        boolean scoreUpdated = properties.scoreProperty.update();
+        if (properties.textProperty.get().isEmpty() && properties.numberFormatProperty.get().isEmpty()) {
+            player.getScoreboard().removeScore(ScoreboardManagerImpl.OBJECTIVE_NAME, properties.scoreName);
+        } else if (textUpdated || numberFormatUpdated || scoreUpdated) {
+            if (player.getVersion().getMinorVersion() >= 13 && !TAB.getInstance().getConfiguration().getConfig().isPacketEventsCompensation()) {
+                holder.updateTeam(player, properties.textProperty.get(), "");
+                holder.setScore(player, holder.getForcedPlayerNameStart());
             } else {
-                removeLine(refreshed, refreshed.getProperty(nameProperty).get());
+                player.getScoreboard().removeScore(ScoreboardManagerImpl.OBJECTIVE_NAME, properties.scoreName);
                 String[] values = splitText(
-                        getPlayerName(lineNumber),
-                        RGBUtils.getInstance().convertRGBtoLegacy(refreshed.getProperty(textProperty).get()),
-                        refreshed.getVersion().getMinorVersion() >= 8 ? Limitations.SCOREBOARD_SCORE_LENGTH_1_8 : Limitations.SCOREBOARD_SCORE_LENGTH_1_7
+                        holder.getForcedPlayerNameStart(),
+                        holder.getParent().getManager().getCache().get(properties.textProperty.get()).toLegacyText(),
+                        player.getVersion().getNetworkId() >= ProtocolVersion.V1_8.getNetworkId() ? Limitations.SCOREBOARD_SCORE_LENGTH_1_8 : Limitations.SCOREBOARD_SCORE_LENGTH_1_7
                 );
-                addLine(refreshed, values[1], values[0], values[2]);
-                refreshed.setProperty(this, nameProperty, values[1]);
+                updateTeam(player, values);
+                holder.setScore(player, values[1]);
+                properties.scoreName = values[1];
             }
         }
     }
 
+    private void updateTeam(@NotNull TabPlayer player, @NotNull String[] values) {
+        player.getScoreboard().unregisterTeam(holder.getTeamName());
+        player.getScoreboard().registerTeam(
+                holder.getTeamName(),
+                holder.getParent().getManager().getCache().get(values[0]),
+                holder.getParent().getManager().getCache().get(values[2]),
+                Scoreboard.NameVisibility.NEVER,
+                Scoreboard.CollisionRule.NEVER,
+                Collections.singletonList(values[1]),
+                0,
+                TabTextColor.RESET.getLegacyColor()
+        );
+    }
+
     @Override
-    public void register(@NonNull TabPlayer p) {
-        p.setProperty(this, textProperty, text);
-        getScoreRefresher().registerProperties(p);
-        String value = p.getProperty(textProperty).get();
-        if (p.getVersion().getMinorVersion() >= 13) {
-            addLine(p, playerName, value, "");
-            p.setProperty(this, nameProperty, playerName);
+    public void unregister(@NotNull TabPlayer player) {
+        player.getScoreboard().removeScore(
+                ScoreboardManagerImpl.OBJECTIVE_NAME,
+                player.scoreboardData.lineProperties.get(holder).scoreName
+        );
+    }
+
+    /**
+     * Splits entered text into 3 parts - prefix, name and suffix respecting all limits.
+     * Returns the values as an array of 3 elements.
+     *
+     * @param   playerNameStart
+     *          forced start of name field (used to secure unique names and line order)
+     * @param   text
+     *          text to display
+     * @param   maxNameLength
+     *          maximum length of name field
+     * @return  Split text as an array of 3 elements
+     */
+    @NotNull
+    private String[] splitText(@NonNull String playerNameStart, @NonNull String text, int maxNameLength) {
+        String prefixValue;
+        String nameValue;
+        String suffixValue;
+        if (text.length() <= (maxNameLength - playerNameStart.length())) {
+            prefixValue = "";
+            nameValue = playerNameStart + text;
+            suffixValue = "";
         } else {
-            String[] values = splitText(
-                    playerName,
-                    RGBUtils.getInstance().convertRGBtoLegacy(value),
-                    p.getVersion().getMinorVersion() >= 8 ? Limitations.SCOREBOARD_SCORE_LENGTH_1_8 : Limitations.SCOREBOARD_SCORE_LENGTH_1_7
-            );
-            addLine(p, values[1], values[0], values[2]);
-            p.setProperty(this, nameProperty, values[1]);
+            String[] prefixOther = split(text, Limitations.TEAM_PREFIX_SUFFIX_PRE_1_13);
+            prefixValue = prefixOther[0];
+            String other = prefixOther[1];
+            other = playerNameStart + getLastColors(prefixValue) + other;
+            String[] nameSuffix = split(other, maxNameLength);
+            nameValue = nameSuffix[0];
+            suffixValue = nameSuffix[1];
         }
+        return new String[]{prefixValue, nameValue, suffixValue};
     }
 
-    @Override
-    public void unregister(@NonNull TabPlayer p) {
-        if (parent.getPlayers().contains(p)) {
-            removeLine(p, p.getProperty(nameProperty).get());
-        }
-    }
-
-    @Override
-    public void setText(@NonNull String text) {
-        initializeText(text);
-        for (TabPlayer p : parent.getPlayers()) {
-            p.setProperty(this, textProperty, text);
-            refresh(p, true);
-        }
-    }
-
-    @Override
-    public String getPlayerName(@NonNull TabPlayer viewer) {
-        return viewer.getProperty(nameProperty).get();
+    /**
+     * Splits the text into 2 with given max length of first string
+     *
+     * @param   string
+     *          string to split
+     * @param   firstElementMaxLength
+     *          max length of first string
+     * @return  array of 2 strings where second one might be empty
+     */
+    private String[] split(@NonNull String string, int firstElementMaxLength) {
+        if (string.length() <= firstElementMaxLength) return new String[] {string, ""};
+        int splitIndex = firstElementMaxLength;
+        if (string.charAt(splitIndex-1) == '§') splitIndex--;
+        return new String[] {string.substring(0, splitIndex), string.substring(splitIndex)};
     }
 }

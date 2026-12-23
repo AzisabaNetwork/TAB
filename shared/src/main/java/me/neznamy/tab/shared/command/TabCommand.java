@@ -1,18 +1,17 @@
 package me.neznamy.tab.shared.command;
 
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.List;
-
-import com.google.common.collect.Lists;
-
+import me.neznamy.tab.shared.ProjectVariables;
+import me.neznamy.tab.shared.TAB;
+import me.neznamy.tab.shared.TabConstants;
 import me.neznamy.tab.shared.command.bossbar.BossBarCommand;
 import me.neznamy.tab.shared.command.scoreboard.ScoreboardCommand;
 import me.neznamy.tab.shared.platform.TabPlayer;
-import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.TabConstants;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * The core command handler
@@ -27,6 +26,7 @@ public class TabCommand extends SubCommand {
         registerSubCommand(new BossBarCommand());
         registerSubCommand(new CpuCommand());
         registerSubCommand(new DebugCommand());
+        registerSubCommand(new DumpCommand());
         registerSubCommand(new GroupCommand());
         registerSubCommand(new GroupsCommand());
         registerSubCommand(new MySQLCommand());
@@ -37,9 +37,6 @@ public class TabCommand extends SubCommand {
         registerSubCommand(new ReloadCommand());
         registerSubCommand(new SetCollisionCommand());
         registerSubCommand(new ScoreboardCommand());
-        List<String> properties = Lists.newArrayList(TabConstants.Property.TABPREFIX, TabConstants.Property.TABSUFFIX, TabConstants.Property.TAGPREFIX, TabConstants.Property.TAGSUFFIX, TabConstants.Property.CUSTOMTABNAME, TabConstants.Property.ABOVENAME, TabConstants.Property.BELOWNAME, TabConstants.Property.CUSTOMTAGNAME);
-        properties.addAll(((DebugCommand) getSubcommands().get("debug")).getExtraLines());
-        SubCommand.setAllProperties(properties);
     }
 
     @Override
@@ -69,11 +66,9 @@ public class TabCommand extends SubCommand {
      */
     private void help(@Nullable TabPlayer sender) {
         if (hasPermission(sender, TabConstants.Permission.COMMAND_ALL)) {
-            sendMessage(sender, "&3TAB v" + TabConstants.PLUGIN_VERSION);
+            sendMessage(sender, "&3TAB v" + ProjectVariables.PLUGIN_VERSION);
             for (String message : getMessages().getHelpMenu()) {
-                if (TAB.getInstance().getPlatform().isProxy())
-                    message = message.replace("/" + TabConstants.COMMAND_BACKEND, "/" + TabConstants.COMMAND_PROXY);
-                sendMessage(sender, message);
+                sendMessage(sender, message.replace("/tab", "/" + TAB.getInstance().getPlatform().getCommand()));
             }
         }
     }

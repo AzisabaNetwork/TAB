@@ -1,19 +1,21 @@
 package me.neznamy.tab.shared.platform;
 
 import me.neznamy.tab.shared.GroupManager;
-import me.neznamy.tab.shared.TabConstants;
-import me.neznamy.tab.shared.chat.TabComponent;
-import me.neznamy.tab.shared.features.bossbar.BossBarManagerImpl;
+import me.neznamy.tab.shared.chat.component.TabComponent;
+import me.neznamy.tab.shared.features.PerWorldPlayerListConfiguration;
 import me.neznamy.tab.shared.features.injection.PipelineInjector;
-import me.neznamy.tab.shared.features.nametags.NameTag;
-import me.neznamy.tab.shared.features.redis.RedisSupport;
+import me.neznamy.tab.shared.features.proxy.ProxySupport;
 import me.neznamy.tab.shared.features.types.TabFeature;
-import me.neznamy.tab.shared.hook.PremiumVanishHook;
+import me.neznamy.tab.shared.placeholders.expansion.EmptyTabExpansion;
 import me.neznamy.tab.shared.placeholders.expansion.TabExpansion;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
+import java.util.Collections;
+import java.util.List;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 /**
  * An interface with methods that are called in universal code,
@@ -29,15 +31,6 @@ public interface Platform {
     @NotNull GroupManager detectPermissionPlugin();
 
     /**
-     * Returns bossbar feature.
-     *
-     * @return  bossbar feature
-     */
-    default @NotNull BossBarManagerImpl getBossBar() {
-        return new BossBarManagerImpl();
-    }
-
-    /**
      * Creates an instance of {@link me.neznamy.tab.api.placeholder.Placeholder}
      * to handle this unknown placeholder (typically a PAPI placeholder)
      *
@@ -45,6 +38,19 @@ public interface Platform {
      *          placeholder's identifier
      */
     void registerUnknownPlaceholder(@NotNull String identifier);
+
+    /**
+     * Detects additional placeholders in text using platform-specific syntax.
+     * On Velocity with MiniPlaceholders, this detects {@code <placeholder>} syntax.
+     *
+     * @param   text
+     *          text to detect placeholders in
+     * @return  list of detected placeholder identifiers
+     */
+    @NotNull
+    default List<String> detectAdditionalPlaceholders(@NotNull String text) {
+        return Collections.emptyList();
+    }
 
     /**
      * Creates instance for all online players and adds them to the plugin
@@ -64,33 +70,34 @@ public interface Platform {
     @Nullable PipelineInjector createPipelineInjector();
 
     /**
-     * Returns nametag handler when unlimited nametag mode is enabled
-     * in config file.
-     *
-     * @return  Nametag feature handler for unlimited name tags
-     */
-    @NotNull NameTag getUnlimitedNameTags();
-
-    /**
      * Creates tab expansion instance and returns it
      *
      * @return  Created expansion
      */
-    @NotNull TabExpansion createTabExpansion();
+    default @NotNull TabExpansion createTabExpansion() {
+        return new EmptyTabExpansion();
+    }
 
     /**
-     * Creates RedisSupport feature, registers listeners and returns it
+     * Creates ProxySupport feature, registers listeners and returns it
      *
+     * @param   plugin
+     *          Proxy plugin to use
+     * @param   channelName
+     *          Channel name to use
      * @return  Created instance
      */
-    @Nullable RedisSupport getRedisSupport();
+    @Nullable
+    ProxySupport getProxySupport(@NotNull String plugin, @NotNull String channelName);
 
     /**
      * Returns per world player list feature handler.
      *
+     * @param   configuration
+     *          Feature configuration
      * @return  Created feature or null if not available on platform
      */
-    @Nullable TabFeature getPerWorldPlayerList();
+    @Nullable TabFeature getPerWorldPlayerList(@NotNull PerWorldPlayerListConfiguration configuration);
 
     /**
      * Sends a console message with TAB's prefix using logger if available,
@@ -109,13 +116,6 @@ public interface Platform {
      *          Message to send
      */
     void logWarn(@NotNull TabComponent message);
-
-    /**
-     * Returns information about server version, which is displayed in debug command
-     *
-     * @return  Server version information
-     */
-    String getServerVersionInfo();
 
     /**
      * Registers event listener for platform's events
@@ -147,17 +147,152 @@ public interface Platform {
     boolean isProxy();
 
     /**
-     * Returns {@code true} if the viewer can see the target, {@code false} otherwise.
-     * This includes all vanish, permission & plugin API checks.
+     * Converts thhe TAB component into platform's component.
+     *
+     * @param   component
+     *          Component to convert
+     * @return  Converted component
+     */
+    @NotNull
+    Object convertComponent(@NotNull TabComponent component);
+
+    /**
+     * Creates new scoreboard instance for given player.
+     *
+     * @param   player
+     *          Player to create scoreboard for
+     * @return  Scoreboard implementation for given player
+     */
+    @NotNull
+    Scoreboard createScoreboard(@NotNull TabPlayer player);
+
+    /**
+     * Creates new bossbar instance for given player.
+     *
+     * @param   player
+     *          Player to create bossbar for
+     * @return  Bossbar implementation for given player
+     */
+    @NotNull
+    BossBar createBossBar(@NotNull TabPlayer player);
+
+    /**
+     * Creates new tablist instance for given player.
+     *
+     * @param   player
+     *          Player to create tablist for
+     * @return  TabList implementation for given player
+     */
+    @NotNull
+    TabList createTabList(@NotNull TabPlayer player);
+
+    /**
+     * Returns {@code true} if server has a scoreboard implementation, {@code false} if not.
+     *
+     * @return   {@code true} if server has a scoreboard implementation, {@code false} if not
+     */
+    boolean supportsScoreboards();
+
+    /**
+     * Returns {@code true} if server supports listed option (1.19.3+), {@code false} if not.
+     *
+     * @return   {@code true} if server supports listed option (1.19.3+), {@code false} if not
+     */
+    default boolean supportsListed() {
+        return true;
+    }
+
+    /**
+     * Returns {@code true} if server supports list order option (1.21.2+), {@code false} if not.
+     *
+     * @return   {@code true} if server supports list order option (1.21.2+), {@code false} if not
+     */
+    default boolean supportsListOrder() {
+        return true;
+    }
+
+    /**
+     * Returns {@code true} if the server is safe from being affected by the packetevents bug with limitations, {@code false} if not.
+     *
+     * @return  {@code true} if server is safe, {@code false} if not
+     */
+    default boolean isSafeFromPacketEventsBug() {
+        return true;
+    }
+
+    /**
+     * Returns the command string used by this platform without "/"
+     * prefix, such as "tab" on backend and "btab" on BungeeCord.
+     *
+     * @return  command string on this platform without "/" prefix
+     */
+    @NotNull
+    String getCommand();
+
+    /**
+     * Registers a custom command that executes the given function
+     * when a player uses it.
+     *
+     * @param   commandName
+     *          Name of the command without "/" prefix
+     * @param   function
+     *          Function to execute when a player uses the command
+     */
+    void registerCustomCommand(@NotNull String commandName, @NotNull BiConsumer<TabPlayer, String[]> function);
+
+    /**
+     * Unregisters all custom commands registered by features.
+     */
+    void unregisterAllCustomCommands();
+
+    /**
+     * Dumps data of the platform.
+     *
+     * @return  Dumped data
+     */
+    @NotNull
+    Object dump();
+
+    /**
+     * Runs task in the global server thread when the platform requires it.
+     * Platforms without a server thread requirement can run the task directly.
+     *
+     * @param   task
+     *          Task to run
+     */
+    default void runSyncGlobal(@NotNull Runnable task) {
+        task.run();
+    }
+
+    /**
+     * Returns {@code true} if the viewer has a clear line of sight to target.
+     * Platforms that cannot calculate block occlusion should return {@code true}
+     * after regular visibility checks are satisfied.
      *
      * @param   viewer
-     *          Player who is viewing
+     *          Viewer
      * @param   target
-     *          Player who is being viewed
-     * @return  {@code true} if can see, {@code false} if not.
+     *          Target being viewed
+     * @return  {@code true} if line of sight is clear, {@code false} if blocked
      */
-    default boolean canSee(@NotNull TabPlayer viewer, @NotNull TabPlayer target) {
-        if (PremiumVanishHook.getInstance() != null && PremiumVanishHook.getInstance().canSee(viewer, target)) return true;
-        return !target.isVanished() || viewer.hasPermission(TabConstants.Permission.SEE_VANISHED);
+    default boolean hasLineOfSight(@NotNull TabPlayer viewer, @NotNull TabPlayer target) {
+        return true;
+    }
+
+    /**
+     * Checks block line of sight without assuming that all entities share a server thread.
+     * The callback receives one result per input check, in the same order. Platforms with
+     * region-owned entities can override this to complete the checks asynchronously.
+     */
+    default void requestLineOfSight(@NotNull List<LineOfSightCheck> checks, @NotNull Consumer<boolean[]> callback) {
+        runSyncGlobal(() -> {
+            boolean[] results = new boolean[checks.size()];
+            for (int i = 0; i < checks.size(); i++) {
+                LineOfSightCheck check = checks.get(i);
+                results[i] = !check.getViewer().isOnline() || !check.getTarget().isOnline() ||
+                        hasLineOfSight(check.getViewer(), check.getTarget());
+            }
+            callback.accept(results);
+        });
     }
 }

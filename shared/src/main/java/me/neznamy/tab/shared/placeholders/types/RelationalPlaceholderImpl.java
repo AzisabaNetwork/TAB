@@ -1,20 +1,24 @@
 package me.neznamy.tab.shared.placeholders.types;
 
+import lombok.NonNull;
+import me.neznamy.tab.api.placeholder.RelationalPlaceholder;
+import me.neznamy.tab.shared.TAB;
+import me.neznamy.tab.shared.TabConstants;
+import me.neznamy.tab.shared.chat.EnumChatFormat;
+import me.neznamy.tab.shared.cpu.TimedCaughtTask;
+import me.neznamy.tab.shared.features.types.CustomThreaded;
+import me.neznamy.tab.shared.features.types.RefreshableFeature;
+import me.neznamy.tab.shared.placeholders.PlaceholderIdentifier;
+import me.neznamy.tab.shared.platform.TabPlayer;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.function.BiFunction;
-
-import lombok.NonNull;
-import me.neznamy.tab.shared.features.types.Refreshable;
-import me.neznamy.tab.shared.platform.TabPlayer;
-import me.neznamy.tab.shared.chat.EnumChatFormat;
-import me.neznamy.tab.api.placeholder.RelationalPlaceholder;
-import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.TabConstants;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 /**
  * Implementation of RelationalPlaceholder interface
@@ -22,11 +26,7 @@ import org.jetbrains.annotations.Nullable;
 public class RelationalPlaceholderImpl extends TabPlaceholder implements RelationalPlaceholder {
 
     /** Placeholder function returning fresh output on request */
-    @NonNull private final BiFunction<me.neznamy.tab.api.TabPlayer, me.neznamy.tab.api.TabPlayer, Object> function;
-
-    /** Last known values for each online player duo after applying replacements and nested placeholders */
-    @NonNull private final Map<me.neznamy.tab.api.TabPlayer, Map<me.neznamy.tab.api.TabPlayer, String>> lastValues =
-            Collections.synchronizedMap(new WeakHashMap<>());
+    @NonNull private final BiFunction<me.neznamy.tab.api.TabPlayer, me.neznamy.tab.api.TabPlayer, String> function;
 
     /**
      * Constructs new instance with given parameters
@@ -40,9 +40,10 @@ public class RelationalPlaceholderImpl extends TabPlaceholder implements Relatio
      *          refresh function which returns new up-to-date output on request
      */
     public RelationalPlaceholderImpl(@NonNull String identifier, int refresh,
-                                     @NonNull BiFunction<me.neznamy.tab.api.TabPlayer, me.neznamy.tab.api.TabPlayer, Object> function) {
+                                     @NonNull BiFunction<me.neznamy.tab.api.TabPlayer, me.neznamy.tab.api.TabPlayer, String> function) {
         super(identifier, refresh);
-        if (!identifier.startsWith("%rel_")) throw new IllegalArgumentException("Relational placeholder identifiers must start with \"rel_\"");
+        if (!PlaceholderIdentifier.isRelational(identifier)) throw new IllegalArgumentException(
+                "Relational placeholder identifiers must start with \"rel_\" (attempted to use \"" + identifier + "\")");
         this.function = function;
     }
 
@@ -52,22 +53,37 @@ public class RelationalPlaceholderImpl extends TabPlaceholder implements Relatio
     }
 
     @Override
-    public void updateValue(@NonNull me.neznamy.tab.api.TabPlayer viewer, @NonNull me.neznamy.tab.api.TabPlayer target, @Nullable Object value) {
+    public void updateValue(@NonNull me.neznamy.tab.api.TabPlayer viewer, @NonNull me.neznamy.tab.api.TabPlayer target, @Nullable String value) {
         if (hasValueChanged((TabPlayer) viewer, (TabPlayer) target, value)) {
-            for (Refreshable r : TAB.getInstance().getPlaceholderManager().getPlaceholderUsage(identifier)) {
-                long startTime = System.nanoTime();
-                r.refresh((TabPlayer) target, true);
-                TAB.getInstance().getCPUManager().addTime(r.getFeatureName(), r.getRefreshDisplayName(), System.nanoTime() - startTime);
+            for (RefreshableFeature r : reference.getUsedByFeatures()) {
+                TimedCaughtTask task = new TimedCaughtTask(TAB.getInstance().getCpu(), () -> r.refresh((TabPlayer) target, true),
+                        r.getFeatureName(), r.getRefreshDisplayName());
+                if (r instanceof CustomThreaded) {
+                    ((CustomThreaded) r).getCustomThread().execute(task);
+                } else {
+                    task.run();
+                }
             }
         }
     }
 
-    public boolean hasValueChanged(@NonNull TabPlayer viewer, @NonNull TabPlayer target, @Nullable Object value) {
+    /**
+     * Updates placeholder value and returns {@code true} if value changed, {@code false} if not.
+     *
+     * @param   viewer
+     *          Player viewing the placeholder
+     * @param   target
+     *          Player the placeholder is displayed on
+     * @param   value
+     *          New value
+     * @return  {@code true} if value changed, {@code false} if not
+     */
+    public boolean hasValueChanged(@NonNull TabPlayer viewer, @NonNull TabPlayer target, @Nullable String value) {
         if (value == null) return false; //bridge placeholders, they are updated using updateValue method
-        String newValue = replacements.findReplacement(String.valueOf(value));
-        if (!lastValues.computeIfAbsent(viewer, v -> Collections.synchronizedMap(new WeakHashMap<>())).containsKey(target) ||
-                !lastValues.get(viewer).get(target).equals(newValue)) {
-            lastValues.get(viewer).put(target, newValue);
+        String newValue = replacements.findReplacement(value);
+        Map<TabPlayer, String> viewerMap = viewer.lastRelationalValues.computeIfAbsent(this, v -> Collections.synchronizedMap(new WeakHashMap<>()));
+        if (!viewerMap.getOrDefault(target, identifier).equals(newValue)) {
+            viewerMap.put(target, newValue);
             updateParents(viewer);
             updateParents(target);
             return true;
@@ -76,27 +92,38 @@ public class RelationalPlaceholderImpl extends TabPlaceholder implements Relatio
     }
 
     @Override
-    public void updateFromNested(@NonNull TabPlayer viewer) {
-        Set<Refreshable> usage = TAB.getInstance().getPlaceholderManager().getPlaceholderUsage(identifier);
+    public void updateFromNested(@NonNull TabPlayer player) {
+        Set<TabPlayer> targets = new HashSet<>();
+        targets.add(player);
         for (TabPlayer target : TAB.getInstance().getOnlinePlayers()) {
-            Object value = request(viewer, target);
-            String s = replacements.findReplacement(String.valueOf(value));
-            lastValues.computeIfAbsent(viewer, v -> Collections.synchronizedMap(new WeakHashMap<>())).put(target, s);
-            if (!target.isLoaded()) return; // Updated on join
-            for (Refreshable f : usage) {
-                long time = System.nanoTime();
-                f.refresh(target, true);
-                TAB.getInstance().getCPUManager().addTime(f.getFeatureName(), f.getRefreshDisplayName(), System.nanoTime()-time);
+            updateCachedValue(player, target);
+            targets.add(target);
+        }
+        for (TabPlayer viewer : TAB.getInstance().getOnlinePlayers()) {
+            if (viewer == player) continue;
+            updateCachedValue(viewer, player);
+        }
+        for (TabPlayer target : targets) {
+            if (!target.isLoaded()) continue; // Updated on join
+            for (RefreshableFeature f : reference.getUsedByFeatures()) {
+                TimedCaughtTask task = new TimedCaughtTask(TAB.getInstance().getCpu(), () -> f.refresh(target, true),
+                        f.getFeatureName(), f.getRefreshDisplayName());
+                if (f instanceof CustomThreaded) {
+                    ((CustomThreaded) f).getCustomThread().execute(task);
+                } else {
+                    task.run();
+                }
             }
             updateParents(target);
         }
-        if (!viewer.isLoaded()) return; // Updated on join
-        for (Refreshable f : usage) {
-            long time = System.nanoTime();
-            f.refresh(viewer, true);
-            TAB.getInstance().getCPUManager().addTime(f.getFeatureName(), f.getRefreshDisplayName(), System.nanoTime()-time);
-        }
-        updateParents(viewer);
+        if (!player.isLoaded()) return; // Updated on join
+        updateParents(player);
+    }
+
+    private void updateCachedValue(@NotNull TabPlayer viewer, @NotNull TabPlayer target) {
+        String value = request(viewer, target);
+        String s = replacements.findReplacement(String.valueOf(value));
+        viewer.lastRelationalValues.computeIfAbsent(this, v -> Collections.synchronizedMap(new WeakHashMap<>())).put(target, s);
     }
 
     /**
@@ -112,7 +139,7 @@ public class RelationalPlaceholderImpl extends TabPlaceholder implements Relatio
     public String getLastValue(@NonNull TabPlayer viewer, @NonNull TabPlayer target) {
         return setPlaceholders(
                 EnumChatFormat.color(
-                        lastValues.computeIfAbsent(viewer, v -> Collections.synchronizedMap(new WeakHashMap<>()))
+                        viewer.lastRelationalValues.computeIfAbsent(this, v -> Collections.synchronizedMap(new WeakHashMap<>()))
                                 .computeIfAbsent(target, t -> retrieveValue(viewer, target))
                 ),
                 target
@@ -121,13 +148,18 @@ public class RelationalPlaceholderImpl extends TabPlaceholder implements Relatio
 
     @NotNull
     private String retrieveValue(@NotNull TabPlayer viewer, @NotNull TabPlayer target) {
-        Object output = request(viewer, target);
+        String output = request(viewer, target);
         if (output == null) output = identifier;
-        return replacements.findReplacement(output.toString());
+        return evaluate(output, target);
     }
 
     @Override
     public @NotNull String getLastValue(@Nullable TabPlayer p) {
+        return identifier;
+    }
+
+    @Override
+    public @NotNull String getLastReturnedValue(@Nullable TabPlayer player) {
         return identifier;
     }
 
@@ -147,7 +179,7 @@ public class RelationalPlaceholderImpl extends TabPlaceholder implements Relatio
      *          player the placeholder is displayed on
      * @return  value placeholder returned or {@link #ERROR_VALUE} if it threw an error
      */
-    public @Nullable Object request(@NonNull TabPlayer viewer, @NonNull TabPlayer target) {
+    public @Nullable String request(@NonNull TabPlayer viewer, @NonNull TabPlayer target) {
         long time = System.currentTimeMillis();
         try {
             return function.apply(viewer, target);

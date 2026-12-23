@@ -1,36 +1,33 @@
 package me.neznamy.tab.platforms.bungeecord;
 
 import com.google.common.collect.Lists;
+import lombok.NonNull;
+import me.neznamy.tab.shared.Limitations;
 import me.neznamy.tab.shared.ProtocolVersion;
 import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.TabConstants;
-import me.neznamy.tab.shared.chat.EnumChatFormat;
-import me.neznamy.tab.shared.chat.TabComponent;
-import me.neznamy.tab.shared.features.nametags.NameTag;
-import me.neznamy.tab.shared.features.redis.RedisPlayer;
-import me.neznamy.tab.shared.features.redis.RedisSupport;
-import me.neznamy.tab.shared.features.redis.feature.RedisTeams;
-import me.neznamy.tab.shared.features.sorting.Sorting;
-import me.neznamy.tab.shared.platform.Scoreboard;
-import me.neznamy.tab.shared.platform.TabPlayer;
+import me.neznamy.tab.shared.chat.component.TabComponent;
+import me.neznamy.tab.shared.platform.decorators.SafeScoreboard;
 import net.md_5.bungee.api.chat.BaseComponent;
-import net.md_5.bungee.protocol.Either;
-import net.md_5.bungee.protocol.NumberFormat;
-import net.md_5.bungee.protocol.packet.*;
+import net.md_5.bungee.protocol.data.NumberFormat;
+import net.md_5.bungee.protocol.packet.ScoreboardDisplay;
+import net.md_5.bungee.protocol.packet.ScoreboardObjective;
+import net.md_5.bungee.protocol.packet.ScoreboardScore;
+import net.md_5.bungee.protocol.packet.ScoreboardScoreReset;
+import net.md_5.bungee.protocol.packet.Team.NameTagVisibility;
+import net.md_5.bungee.protocol.util.Either;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
 
 /**
  * Scoreboard handler for BungeeCord. Because it does not offer
  * any Scoreboard API and the scoreboard class it has is just a
  * downstream tracker, we need to use packets.
  */
-public class BungeeScoreboard extends Scoreboard<BungeeTabPlayer> {
-
-    /** Version with a minor team recode */
-    private final int TEAM_REWORK_VERSION = 13;
+public class BungeeScoreboard extends SafeScoreboard<BungeeTabPlayer> {
 
     /**
      * Constructs new instance with given parameter
@@ -38,183 +35,156 @@ public class BungeeScoreboard extends Scoreboard<BungeeTabPlayer> {
      * @param   player
      *          Player this scoreboard will belong to
      */
-    public BungeeScoreboard(@NotNull BungeeTabPlayer player) {
+    public BungeeScoreboard(@NonNull BungeeTabPlayer player) {
         super(player);
     }
 
     @Override
-    public void setDisplaySlot0(int slot, @NotNull String objective) {
-        player.sendPacket(new ScoreboardDisplay(slot, objective));
+    public void registerObjective(@NonNull Objective objective) {
+        sendObjectivePacket(objective, (byte) ObjectiveAction.REGISTER);
     }
 
     @Override
-    public void registerObjective0(@NotNull String objectiveName, @NotNull String title, int display,
-                                   @Nullable TabComponent numberFormat) {
+    public void setDisplaySlot(@NonNull Objective objective) {
+        player.sendPacket(new ScoreboardDisplay(objective.getDisplaySlot().ordinal(), objective.getName()));
+    }
+
+    @Override
+    public void unregisterObjective(@NonNull Objective objective) {
+        sendObjectivePacket(objective, (byte) ObjectiveAction.UNREGISTER);
+    }
+
+    @Override
+    public void updateObjective(@NonNull Objective objective) {
+        sendObjectivePacket(objective, (byte) ObjectiveAction.UPDATE);
+    }
+
+    private void sendObjectivePacket(@NonNull Objective objective, byte action) {
         player.sendPacket(new ScoreboardObjective(
-                objectiveName,
-                either(title),
-                ScoreboardObjective.HealthDisplay.values()[display],
-                (byte) ObjectiveAction.REGISTER,
-                numberFormat == null ? null : new NumberFormat(NumberFormat.Type.FIXED,
-                        player.getPlatform().toComponent(numberFormat, player.getVersion()))
+                objective.getName(),
+                either(objective.getTitle(), Limitations.SCOREBOARD_TITLE_PRE_1_13),
+                ScoreboardObjective.HealthDisplay.values()[objective.getHealthDisplay().ordinal()],
+                action,
+                numberFormat(objective.getNumberFormat())
         ));
     }
 
     @Override
-    public void unregisterObjective0(@NotNull String objectiveName) {
-        player.sendPacket(new ScoreboardObjective(
-                objectiveName,
-                either(""), // Empty value instead of null to prevent NPE kick on 1.7
-                null,
-                (byte) ObjectiveAction.UNREGISTER,
-                null
-        ));
-    }
-
-    @Override
-    public void updateObjective0(@NotNull String objectiveName, @NotNull String title, int display,
-                                 @Nullable TabComponent numberFormat) {
-        player.sendPacket(new ScoreboardObjective(
-                objectiveName,
-                either(title),
-                ScoreboardObjective.HealthDisplay.values()[display],
-                (byte) ObjectiveAction.UPDATE,
-                numberFormat == null ? null : new NumberFormat(NumberFormat.Type.FIXED,
-                        player.getPlatform().toComponent(numberFormat, player.getVersion()))
-        ));
-    }
-
-    @Override
-    public void registerTeam0(@NotNull String name, @NotNull String prefix, @NotNull String suffix,
-                              @NotNull NameVisibility visibility, @NotNull CollisionRule collision,
-                              @NotNull Collection<String> players, int options, @NotNull EnumChatFormat color) {
-        player.sendPacket(new Team(
-                name,
-                (byte) TeamAction.CREATE,
-                either(name),
-                either(prefix),
-                either(suffix),
-                visibility.toString(),
-                collision.toString(),
-                player.getVersion().getMinorVersion() >= TEAM_REWORK_VERSION ? color.ordinal() : 0,
-                (byte)options,
-                players.toArray(new String[0])
-        ));
-    }
-
-    @Override
-    public void unregisterTeam0(@NotNull String name) {
-        player.sendPacket(new Team(name));
-    }
-
-    @Override
-    public void updateTeam0(@NotNull String name, @NotNull String prefix, @NotNull String suffix,
-                            @NotNull NameVisibility visibility, @NotNull CollisionRule collision,
-                            int options, @NotNull EnumChatFormat color) {
-        player.sendPacket(new Team(
-                name,
-                (byte) TeamAction.UPDATE,
-                either(name),
-                either(prefix),
-                either(suffix),
-                visibility.toString(),
-                collision.toString(),
-                player.getVersion().getMinorVersion() >= TEAM_REWORK_VERSION ? color.ordinal() : 0,
-                (byte)options,
-                null
-        ));
-    }
-
-    @Override
-    public void setScore0(@NotNull String objective, @NotNull String scoreHolder, int score,
-                          @Nullable TabComponent displayName, @Nullable TabComponent numberFormat) {
+    public void setScore(@NonNull Score score) {
         player.sendPacket(new ScoreboardScore(
-                scoreHolder,
+                score.getHolder(),
                 (byte) ScoreAction.CHANGE,
-                objective,
-                score,
-                displayName == null ? null : player.getPlatform().toComponent(displayName, player.getVersion()),
-                numberFormat == null ? null : new NumberFormat(NumberFormat.Type.FIXED,
-                        player.getPlatform().toComponent(numberFormat, player.getVersion()))
+                score.getObjective().getName(),
+                score.getValue(),
+                score.getDisplayName() == null ? null : player.getPlatform().transformComponent(score.getDisplayName(), player.getVersion()),
+                numberFormat(score.getNumberFormat())
         ));
     }
 
     @Override
-    public void removeScore0(@NotNull String objective, @NotNull String scoreHolder) {
-        if (player.getVersion().getNetworkId() >= ProtocolVersion.V1_20_3.getNetworkId()) {
-            player.sendPacket(new ScoreboardScoreReset(scoreHolder, objective));
+    public void removeScore(@NonNull Score score) {
+        if (player.getVersionId() >= ProtocolVersion.V1_20_3.getNetworkId()) {
+            player.sendPacket(new ScoreboardScoreReset(score.getHolder(), score.getObjective().getName()));
         } else {
-            player.sendPacket(new ScoreboardScore(scoreHolder, (byte) ScoreAction.REMOVE, objective, 0, null, null));
-        }
-    }
-
-    private Either<String, BaseComponent> either(@NotNull String text) {
-        if (player.getVersion().getMinorVersion() >= TEAM_REWORK_VERSION) {
-            return Either.right(player.getPlatform().toComponent(TabComponent.optimized(text), player.getVersion()));
-        } else {
-            return Either.left(text);
+            player.sendPacket(new ScoreboardScore(score.getHolder(), (byte) ScoreAction.REMOVE, score.getObjective().getName(), 0, null, null));
         }
     }
 
     @Override
-    public boolean isTeamPacket(@NotNull Object packet) {
-        return packet instanceof Team;
+    @NotNull
+    public Object createTeam(@NonNull String name) {
+        return new Object(); // This implementation does not use team objects
     }
 
     @Override
-    public void onTeamPacket(@NotNull Object team) {
-        NameTag nameTag = TAB.getInstance().getNameTagManager();
-        if (nameTag == null) return;
-        Team packet = (Team) team;
-        if (packet.getMode() == 1 || packet.getMode() == 2 || packet.getMode() == 4) return;
-        Sorting sorting = TAB.getInstance().getFeatureManager().getFeature(TabConstants.Feature.SORTING);
-        Collection<String> col = Lists.newArrayList(packet.getPlayers());
-        for (String entry : packet.getPlayers()) {
-            TabPlayer player = getPlayer(entry);
-            if (player != null) {
-                String expectedTeam = sorting.getShortTeamName(player);
-                if (expectedTeam == null || nameTag.getDisableChecker().isDisabledPlayer(player) ||
-                        nameTag.hasTeamHandlingPaused(player)) continue;
-                if (!packet.getName().equals(expectedTeam)) {
-                    logTeamOverride(packet.getName(), player.getName(), expectedTeam);
-                    col.remove(player.getNickname());
-                }
+    public void registerTeam(@NonNull Team team) {
+        sendTeamPacket(team, (byte) TeamAction.CREATE);
+    }
+
+    @Override
+    public void unregisterTeam(@NonNull Team team) {
+        player.sendPacket(new net.md_5.bungee.protocol.packet.Team(team.getName()));
+    }
+
+    @Override
+    public void updateTeam(@NonNull Team team) {
+        sendTeamPacket(team, (byte) TeamAction.UPDATE);
+    }
+
+    private void sendTeamPacket(@NonNull Team team, byte action) {
+        Optional<Integer> color;
+        if (player.getVersion().getNetworkId() >= ProtocolVersion.V26_2.getNetworkId()) {
+            color = Optional.of(Math.min(team.getColor().ordinal(), 15));
+        } else if (player.getVersion().getNetworkId() >= ProtocolVersion.V1_13.getNetworkId()) {
+            color = Optional.of(team.getColor().ordinal());
+        } else {
+            color = Optional.of(0);
+        }
+        player.sendPacket(new net.md_5.bungee.protocol.packet.Team(
+                team.getName(),
+                action,
+                either(TabComponent.legacyText(team.getName()), Limitations.TEAM_PREFIX_SUFFIX_PRE_1_13),
+                either(team.getPrefix(), Limitations.TEAM_PREFIX_SUFFIX_PRE_1_13),
+                either(team.getSuffix(), Limitations.TEAM_PREFIX_SUFFIX_PRE_1_13),
+                convertVisibility(team.getVisibility()),
+                convertCollision(team.getCollision()),
+                color,
+                (byte) team.getOptions(),
+                team.getPlayers().toArray(new String[0])
+        ));
+    }
+
+    @NotNull
+    private Either<String, NameTagVisibility> convertVisibility(@NotNull NameVisibility visibility) {
+        if (player.getVersionId() >= ProtocolVersion.V1_21_5.getNetworkId()) {
+            return Either.right(NameTagVisibility.valueOf(visibility.name()));
+        } else {
+            return Either.left(visibility.toString());
+        }
+    }
+
+    @NotNull
+    private Either<String, net.md_5.bungee.protocol.packet.Team.CollisionRule> convertCollision(@NotNull CollisionRule collision) {
+        if (player.getVersionId() >= ProtocolVersion.V1_21_5.getNetworkId()) {
+            return Either.right(net.md_5.bungee.protocol.packet.Team.CollisionRule.valueOf(collision.name()));
+        } else {
+            return Either.left(collision.toString());
+        }
+    }
+
+    @Override
+    @NotNull
+    public Object onPacketSend(@NonNull Object packet) {
+        if (packet instanceof ScoreboardDisplay) {
+            ScoreboardDisplay display = (ScoreboardDisplay) packet;
+            TAB.getInstance().getFeatureManager().onDisplayObjective(player, display.getPosition(), display.getName());
+        }
+        if (packet instanceof ScoreboardObjective) {
+            ScoreboardObjective objective = (ScoreboardObjective) packet;
+            TAB.getInstance().getFeatureManager().onObjective(player, objective.getAction(), objective.getName());
+        }
+        if (packet instanceof net.md_5.bungee.protocol.packet.Team) {
+            net.md_5.bungee.protocol.packet.Team team = (net.md_5.bungee.protocol.packet.Team) packet;
+            if (team.getMode() != TeamAction.UPDATE) {
+                List<String> players = team.getPlayers() == null ? Collections.emptyList() : Lists.newArrayList(team.getPlayers());
+                team.setPlayers(onTeamPacket(team.getMode(), team.getName(), players).toArray(new String[0]));
             }
         }
-        RedisSupport redis = TAB.getInstance().getFeatureManager().getFeature(TabConstants.Feature.REDIS_BUNGEE);
-        if (redis != null) {
-            RedisTeams teams = redis.getRedisTeams();
-            if (teams != null) {
-                for (RedisPlayer p : redis.getRedisPlayers().values()) {
-                    if (col.contains(p.getNickname()) && !packet.getName().equals(teams.getTeamNames().get(p))) {
-                        logTeamOverride(packet.getName(), p.getNickname(), teams.getTeamNames().get(p));
-                        col.remove(p.getNickname());
-                    }
-                }
-            }
+        return packet;
+    }
+
+    @NotNull
+    private Either<String, BaseComponent> either(@NonNull TabComponent text, int legacyLimit) {
+        if (player.getVersion().getNetworkId() >= ProtocolVersion.V1_13.getNetworkId()) {
+            return Either.right(player.getPlatform().transformComponent(text, player.getVersion()));
+        } else {
+            return Either.left(cutTo(text.toLegacyText(), legacyLimit));
         }
-        packet.setPlayers(col.toArray(new String[0]));
     }
 
-    @Override
-    public boolean isDisplayObjective(@NotNull Object packet) {
-        return packet instanceof ScoreboardDisplay;
-    }
-
-    @Override
-    public void onDisplayObjective(@NotNull Object packet) {
-        TAB.getInstance().getFeatureManager().onDisplayObjective(player,
-                ((ScoreboardDisplay)packet).getPosition(), ((ScoreboardDisplay) packet).getName());
-    }
-
-    @Override
-    public boolean isObjective(@NotNull Object packet) {
-        return packet instanceof ScoreboardObjective;
-    }
-
-    @Override
-    public void onObjective(@NotNull Object packet) {
-        TAB.getInstance().getFeatureManager().onObjective(player,
-                ((ScoreboardObjective) packet).getAction(), ((ScoreboardObjective) packet).getName());
+    @Nullable
+    private NumberFormat numberFormat(@Nullable TabComponent component) {
+        return component == null ? null : component.toFixedFormat(baseComponentArray ->
+                new NumberFormat(NumberFormat.Type.FIXED, player.getPlatform().pickCorrectComponent((BaseComponent[]) baseComponentArray, player.getVersion())));
     }
 }

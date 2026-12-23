@@ -1,198 +1,308 @@
 package me.neznamy.tab.shared.placeholders.conditions;
 
-import java.util.*;
-import java.util.function.Function;
+import lombok.Getter;
+import me.neznamy.tab.shared.TAB;
+import me.neznamy.tab.shared.features.PlaceholderManagerImpl;
+import me.neznamy.tab.shared.placeholders.PlaceholderReference;
+import me.neznamy.tab.shared.placeholders.types.RelationalPlaceholderImpl;
+import me.neznamy.tab.shared.placeholders.types.TabPlaceholder;
+import me.neznamy.tab.shared.platform.TabPlayer;
+import org.jetbrains.annotations.NotNull;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-
-import lombok.Getter;
-import lombok.NonNull;
-import me.neznamy.tab.api.placeholder.Placeholder;
-import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.TabConstants;
-import me.neznamy.tab.shared.platform.TabPlayer;
-import me.neznamy.tab.shared.features.PlaceholderManagerImpl;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
+import java.util.stream.Collectors;
 
 /**
  * The main condition class. It allows users to configure different
  * condition types that must be met in order to display specified
  * text or make a condition requirement for a visual to be displayed.
  */
+@Getter
 public class Condition {
 
-    /** All conditions defined in configuration including anonymous conditions */
-    private static Map<String, Condition> registeredConditions = new HashMap<>();
-
-    /** All supported sub-condition types */
-    @Getter private static final Map<String, Function<String, Function<TabPlayer, Boolean>>> conditionTypes =
-            new LinkedHashMap<String, Function<String, Function<TabPlayer, Boolean>>>() {{
-
-        put(">=", line -> new NumericCondition(line.split(">="), (left, right) -> left >= right)::isMet);
-        put(">", line -> new NumericCondition(line.split(">"), (left, right) -> left > right)::isMet);
-        put("<=", line -> new NumericCondition(line.split("<="), (left, right) -> left <= right)::isMet);
-        put("<-", line -> new StringCondition(line.split("<-"), String::contains)::isMet);
-        put("<", line -> new NumericCondition(line.split("<"), (left, right) -> left < right)::isMet);
-        put("|-", line -> new StringCondition(line.split("\\|-"), String::startsWith)::isMet);
-        put("-|", line -> new StringCondition(line.split("-\\|"), String::endsWith)::isMet);
-        put("!=", line -> new StringCondition(line.split("!="), (left, right) -> !left.equals(right))::isMet);
-        put("=", line -> new StringCondition(line.split("="), String::equals)::isMet);
-        put("permission:", line -> p -> p.hasPermission(line.split(":")[1]));
-    }};
-
     /** Name of this condition defined in configuration */
-    @Getter private final String name;
+    @NotNull
+    private final String name;
 
-    /** All defined sub-conditions inside this conditions */
-    protected final List<Function<TabPlayer, Boolean>> subConditions = new ArrayList<>();
+    /** All defined expressions inside this condition */
+    @NotNull
+    protected final List<ConditionalExpression> expressions;
 
     /** Condition type, {@code true} for AND type and {@code false} for OR type */
     private final boolean type;
 
     /** Text to display if condition passed */
+    @NotNull
     private final String yes;
 
     /** Text to display if condition failed */
+    @NotNull
     private final String no;
 
     /**
      * Refresh interval of placeholder created from this condition.
      * It is calculated based on nested placeholders used in sub-conditions.
      */
-    @Getter private int refresh = -1;
-
-    /** List of all placeholders used inside this condition */
-    private final List<String> placeholdersInConditions = new ArrayList<>();
+    private int refresh = -1;
 
     /**
-     * Constructs new instance with given parameters and registers
-     * this condition to list as well as the placeholder.
+     * Constructs new instance with given parameters and analyzes content
+     * to determine refresh interval.
      *
-     * @param   type
-     *          type of condition, {@code true} for AND type and {@code false} for OR type
      * @param   name
-     *          name of condition
-     * @param   conditions
-     *          list of condition lines
+     *          Name of this condition defined in configuration
+     * @param   expressions
+     *          All defined expressions inside this condition
+     * @param   type
+     *          Condition type, {@code true} for AND type and {@code false} for OR type
      * @param   yes
-     *          value to return if condition is met
+     *          Text to display if condition passed
      * @param   no
-     *          value to return if condition is not met
+     *          Text to display if condition failed
+     * @param   primitive
+     *          Whether this is a primitive condition (TrueCondition or FalseCondition with no nested placeholders)
      */
-    public Condition(boolean type, @NonNull String name, @NonNull List<String> conditions, @Nullable String yes, @Nullable String no) {
-        this.type = type;
+    public Condition(@NotNull String name, @NotNull List<ConditionalExpression> expressions, boolean type, @NotNull String yes, @NotNull String no, boolean primitive) {
         this.name = name;
+        this.expressions = expressions;
+        this.type = type;
         this.yes = yes;
         this.no = no;
-        for (String line : conditions) {
-            Function<TabPlayer, Boolean> condition = compile(line);
-            if (condition != null) {
-                subConditions.add(condition);
-            } else {
-                TAB.getInstance().getConfigHelper().startup().invalidConditionPattern(name, line);
-            }
-        }
-        PlaceholderManagerImpl pm = TAB.getInstance().getPlaceholderManager();
-        for (String subCondition : conditions) {
-            if (subCondition.startsWith("permission:")) {
-                if (refresh > 1000 || refresh == -1) refresh = 1000; //permission refreshing will be done every second
-            } else {
-                placeholdersInConditions.addAll(pm.detectPlaceholders(subCondition));
-            }
-        }
-        if (yes != null) placeholdersInConditions.addAll(pm.detectPlaceholders(yes));
-        if (no != null) placeholdersInConditions.addAll(pm.detectPlaceholders(no));
-        registeredConditions.put(name, this);
-    }
 
-    /**
-     * Configures refresh interval and registers nested placeholders
-     */
-    public void finishSetup() {
-        for (String placeholder : placeholdersInConditions) {
-            TAB.getInstance().getPlaceholderManager().getPlaceholder(placeholder).addParent(TabConstants.Placeholder.condition(name));
-            Placeholder pl = TAB.getInstance().getPlaceholderManager().getPlaceholder(placeholder);
-            if (pl.getRefresh() < refresh && pl.getRefresh() != -1) {
-                refresh = pl.getRefresh();
+        if (primitive) return;
+
+        List<PlaceholderReference> placeholdersInConditions = new ArrayList<>();
+        PlaceholderManagerImpl manager = TAB.getInstance().getPlaceholderManager();
+        if (manager == null) return; // Header / footer config conversion, the placeholder manager is not initialized yet
+        placeholdersInConditions.addAll(manager.detectPlaceholders(yes).stream().map(manager::getPlaceholderReference).collect(Collectors.toList()));
+        placeholdersInConditions.addAll(manager.detectPlaceholders(no).stream().map(manager::getPlaceholderReference).collect(Collectors.toList()));
+        for (ConditionalExpression expression : expressions) {
+            if (expression instanceof Permission || expression instanceof NotPermission) {
+                int permissionRefresh = TAB.getInstance().getConfiguration().getConfig().getPermissionRefreshInterval();
+                if (refresh > permissionRefresh || refresh == -1) refresh = permissionRefresh;
+            } else {
+                ComparatorExpression comparator = (ComparatorExpression) expression;
+                placeholdersInConditions.addAll(Arrays.stream(comparator.getLeftSide().getPlaceholders()).map(ConditionPlaceholder::getRealPlaceholder).collect(Collectors.toList()));
+                placeholdersInConditions.addAll(Arrays.stream(comparator.getRightSide().getPlaceholders()).map(ConditionPlaceholder::getRealPlaceholder).collect(Collectors.toList()));
             }
         }
-        TAB.getInstance().getPlaceholderManager().addUsedPlaceholders(placeholdersInConditions);
+        manager.addUsedPlaceholderReferences(placeholdersInConditions);
+        String identifier = getPlaceholderIdentifier();
+        String relIdentifier = getRelationalPlaceholderIdentifier();
+        TabPlaceholder placeholder;
+        RelationalPlaceholderImpl relationalPlaceholder;
+        if (hasRelationalContent()) {
+            relationalPlaceholder = manager.registerRelationalPlaceholder(
+                    relIdentifier,
+                    refresh,
+                    (viewer, target) -> getText((TabPlayer) viewer, (TabPlayer) target)
+            );
+            placeholder = manager.registerPlayerPlaceholder(
+                    identifier,
+                    -1,
+                    p -> "<This is a relational condition, use " + relIdentifier.substring(1, relIdentifier.length()-1) + ">"
+            );
+        } else {
+            relationalPlaceholder = manager.registerRelationalPlaceholder(
+                    relIdentifier,
+                    -1,
+                    (viewer, target) -> "<This is not a relational condition, use " + identifier.substring(1, identifier.length()-1) + ">"
+            );
+            placeholder = manager.registerPlayerPlaceholder(
+                    identifier,
+                    refresh,
+                    p -> getText((TabPlayer) p, (TabPlayer) p)
+            );
+        }
+        for (PlaceholderReference reference : placeholdersInConditions) {
+            reference.addParent(placeholder.getReference());
+            if (hasRelationalContent()) {
+                reference.addParent(relationalPlaceholder.getReference());
+            }
+        }
     }
 
     /**
      * Returns text for player based on if condition is met or not
      *
-     * @param   p
-     *          player to check condition for
+     * @param   viewer
+     *          Viewer (relational conditions only)
+     * @param   target
+     *          Target player to check condition for
      * @return  yes or no value depending on if condition passed or not
      */
-    public String getText(TabPlayer p) {
-        return isMet(p) ? yes : no;
+    @NotNull
+    public String getText(@NotNull TabPlayer viewer, @NotNull TabPlayer target) {
+        return isMet(viewer, target) ? yes : no;
     }
 
     /**
      * Returns {@code true} if condition is met for player, {@code false} if not
      *
-     * @param   p
-     *          player to check conditions for
+     * @param   player
+     *          Player to check condition for
      * @return  {@code true} if met, {@code false} if not
      */
-    public boolean isMet(TabPlayer p) {
+    public boolean isMet(@NotNull TabPlayer player) {
+        return isMet(player, player);
+    }
+
+    /**
+     * Returns {@code true} if condition is met for player, {@code false} if not
+     *
+     * @param   viewer
+     *          Viewer (relational conditions only)
+     * @param   target
+     *          Target player to check condition for
+     * @return  {@code true} if met, {@code false} if not
+     */
+    public boolean isMet(@NotNull TabPlayer viewer, @NotNull TabPlayer target) {
         if (type) {
-            for (Function<TabPlayer, Boolean> condition : subConditions) {
-                if (!condition.apply(p)) return false;
+            for (ConditionalExpression condition : expressions) {
+                if (!condition.isMet(viewer, target)) return false;
             }
             return true;
         } else {
-            for (Function<TabPlayer, Boolean> condition : subConditions) {
-                if (condition.apply(p)) return true;
+            for (ConditionalExpression condition : expressions) {
+                if (condition.isMet(viewer, target)) return true;
             }
             return false;
         }
     }
 
     /**
-     * Returns condition from given string. If the string is name of a condition,
-     * that condition is returned. If it's a condition pattern, it is compiled and
-     * returned. If the string is null, null is returned.
+     * Inverts the condition by inverting each individual expression
+     * and switching the overall condition type (AND to OR, OR to AND).
      *
-     * @param   string
-     *          condition name or pattern
-     * @return  condition from string
+     * @return A new Condition instance representing the inverted condition
      */
-    public static Condition getCondition(String string) {
-        if (string == null || string.isEmpty()) return null;
-        if (string.equals("true")) return TrueCondition.INSTANCE;
-        if (string.equals("false")) return FalseCondition.INSTANCE;
-        if (registeredConditions.containsKey(string)) {
-            return registeredConditions.get(string);
-        } else {
-            boolean type;
-            List<String> conditions;
-            if (string.contains(";")) {
-                type = true;
-                conditions = Arrays.asList(string.split(";"));
-            } else {
-                type = false;
-                conditions = splitString(string);
-            }
-            Condition c = new Condition(type, "AnonymousCondition[" + string + "]", conditions, "true", "false");
-            c.finishSetup();
-            TAB.getInstance().getPlaceholderManager().registerPlayerPlaceholder(TabConstants.Placeholder.condition(c.name), c.refresh,
-                    p -> c.getText((TabPlayer) p));
-            return c;
-        }
+    @NotNull
+    public Condition invert() {
+        return new Condition(
+                "inverted:" + name,
+                expressions.stream().map(ConditionalExpression::invert).collect(Collectors.toList()),
+                !type,
+                yes,
+                no,
+                false
+        );
     }
 
     /**
+     * Returns a short format representation of the entire condition,
+     * combining the short formats of all individual expressions
+     * with the appropriate logical operator based on the condition type.
+     *
+     * @return A string representing the entire condition in short format
+     */
+    @NotNull
+    public String toShortFormat() {
+        return expressions.stream().map(ConditionalExpression::toShortFormat).collect(Collectors.joining(type ? ";" : "|"));
+    }
+
+    /**
+     * Returns the placeholder identifier for this condition.
+     *
+     * @return The placeholder identifier in the format "%condition:name%"
+     */
+    @NotNull
+    public String getPlaceholderIdentifier() {
+        return "%condition:" + name + "%";
+    }
+
+    /**
+     * Returns the relational placeholder identifier for this condition.
+     *
+     * @return The relational placeholder identifier in the format "%rel_condition:name%"
+     */
+    @NotNull
+    public String getRelationalPlaceholderIdentifier() {
+        return "%rel_condition:" + name + "%";
+    }
+
+    /**
+     * Checks if this condition contains any relational content.
+     *
+     * @return {@code true} if the condition has relational content, {@code false} otherwise
+     */
+    public boolean hasRelationalContent() {
+        for (ConditionalExpression expression : expressions) {
+            if (expression.hasRelationalContent()) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Creates a new condition instance based on definition.
+     *
+     * @param   definition
+     *          Condition definition from configuration
+     * @return  A new Condition instance based on the provided definition
+     */
+    @NotNull
+    public static Condition fromDefinition(@NotNull ConditionsSection.ConditionDefinition definition) {
+        return new Condition(
+                definition.getName(),
+                definition.getConditions().stream().map(expressionString -> {
+                    ConditionalExpression expression = ConditionalExpression.compile(expressionString.trim());
+                    if (expression == null) {
+                        TAB.getInstance().getConfigHelper().startup().startupWarn("Line \"" + expressionString + "\" is not a valid conditional expression.");
+                    }
+                    return expression;
+                }).filter(Objects::nonNull).collect(Collectors.toList()),
+                definition.isType(),
+                definition.getYes(),
+                definition.getNo(),
+                false
+        );
+    }
+
+    /**
+     * Creates a new condition instance from a short format string.
+     *
+     * @param   shortFormat
+     *          Condition in short format
+     * @return  A new Condition instance based on the provided short format string
+     */
+    @NotNull
+    public static Condition fromShortFormat(@NotNull String shortFormat) {
+        boolean type;
+        List<String> conditions;
+        if (shortFormat.contains(";")) {
+            type = true;
+            conditions = Arrays.asList(shortFormat.split(";"));
+        } else {
+            type = false;
+            conditions = splitString(shortFormat);
+        }
+        return new Condition(
+                "AnonymousCondition[" + shortFormat + "]",
+                conditions.stream().map(expressionString -> {
+                    ConditionalExpression expression = ConditionalExpression.compile(expressionString.trim());
+                    if (expression == null) {
+                        TAB.getInstance().getConfigHelper().startup().startupWarn("Line \"" + expressionString + "\" is not a valid conditional expression.");
+                    }
+                    return expression;
+                }).filter(Objects::nonNull).collect(Collectors.toList()),
+                type,
+                "true",
+                "false",
+                false
+        );
+    }
+    /**
      * Splits string using `|` symbol except cases where it is used as |- or -|.
-     * This method was 100% made by ChatGPT!
      *
      * @param   input
      *          String to split
      * @return  Split string
      */
+    @NotNull
     private static List<String> splitString(@NotNull String input) {
         List<String> result = new ArrayList<>();
 
@@ -215,36 +325,4 @@ public class Condition {
         return result;
     }
 
-    /**
-     * Clears registered condition map on plugin reload
-     */
-    public static void clearConditions() {
-        registeredConditions = new HashMap<>();
-    }
-
-    /**
-     * Marks all placeholders used in the condition as used and registers them.
-     * Using a separate method to avoid premature registration of nested conditional placeholders
-     * before they are registered properly.
-     */
-    public static void finishSetups() {
-        registeredConditions.values().forEach(Condition::finishSetup);
-    }
-
-    /**
-     * Compiles condition from condition line. This includes detection
-     * what kind of condition it is and creating it.
-     *
-     * @param   line
-     *          condition line
-     * @return  compiled condition or null if no valid pattern was found
-     */
-    private static Function<TabPlayer, Boolean> compile(String line) {
-        for (Map.Entry<String, Function<String, Function<TabPlayer, Boolean>>> entry : conditionTypes.entrySet()) {
-            if (line.contains(entry.getKey())) {
-                return entry.getValue().apply(line);
-            }
-        }
-        return null;
-    }
 }

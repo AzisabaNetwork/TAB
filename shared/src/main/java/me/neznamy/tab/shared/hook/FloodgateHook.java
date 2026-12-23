@@ -2,7 +2,6 @@ package me.neznamy.tab.shared.hook;
 
 import lombok.Getter;
 import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.chat.SimpleComponent;
 import me.neznamy.tab.shared.util.ReflectionUtils;
 import org.geysermc.floodgate.api.FloodgateApi;
 import org.jetbrains.annotations.NotNull;
@@ -16,9 +15,11 @@ import java.util.UUID;
 public class FloodgateHook {
 
     /** Instance of the class */
-    @Getter private static final FloodgateHook instance = new FloodgateHook();
+    @Getter
+    private static final FloodgateHook instance = new FloodgateHook();
 
     /** Flag tracking if floodgate is installed or not */
+    @Getter
     private final boolean installed = ReflectionUtils.classExists("org.geysermc.floodgate.api.FloodgateApi");
 
     /**
@@ -39,19 +40,6 @@ public class FloodgateHook {
         }
         boolean bedrock = FloodgateApi.getInstance().isFloodgatePlayer(uniqueId);
         TAB.getInstance().debug("Floodgate returned bedrock status " + String.valueOf(bedrock).toUpperCase() + " for player " + name);
-        char firstCharacter = name.charAt(0);
-        boolean validFirstChar = (firstCharacter >= 'A' && firstCharacter <= 'Z') ||
-                (firstCharacter >= 'a' && firstCharacter <= 'z') ||
-                (firstCharacter >= '0' && firstCharacter <= '9') ||
-                (firstCharacter == '_');
-        if (!bedrock && !validFirstChar) {
-            TAB.getInstance().getPlatform().logWarn(new SimpleComponent("Floodgate returned bedrock status FALSE " +
-                    "for player " + name + ", however, this player appears to be a bedrock player. This means " +
-                    "floodgate is not configured correctly, usually because it is also installed on proxy, but not " +
-                    "linked properly. See proxy setup on floodgate wiki for more details. This will result in visual issues for the " +
-                    "player, most notably scoreboard lines being out of order and more."));
-        }
-
         return bedrock;
     }
 }

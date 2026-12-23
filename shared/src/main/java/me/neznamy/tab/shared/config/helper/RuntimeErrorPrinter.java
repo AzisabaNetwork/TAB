@@ -1,13 +1,13 @@
 package me.neznamy.tab.shared.config.helper;
 
+import lombok.NonNull;
 import me.neznamy.tab.api.bossbar.BossBar;
 import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.chat.EnumChatFormat;
-import me.neznamy.tab.shared.chat.SimpleComponent;
+import me.neznamy.tab.shared.chat.TabTextColor;
+import me.neznamy.tab.shared.chat.component.TabTextComponent;
 import me.neznamy.tab.shared.features.sorting.types.SortingType;
 import me.neznamy.tab.shared.platform.TabPlayer;
 import me.neznamy.tab.shared.proxy.ProxyTabPlayer;
-import org.jetbrains.annotations.NotNull;
 
 import java.util.Collection;
 
@@ -18,31 +18,34 @@ import java.util.Collection;
 public class RuntimeErrorPrinter {
 
     /**
-     * Logs a warning if placeholder did not return a valid number for bossbar progress.
+     * Logs a warning if placeholder did not return a valid number for a bossbar property.
      *
      * @param   bossBar
-     *          Bossbar where progress is configured
+     *          Bossbar where property is configured
      * @param   output
      *          Output after parsing placeholders in configured value
      * @param   configuredValue
      *          Value configured for the bossbar
      * @param   player
      *          Player who the parsing failed for
+     * @param   property
+     *          Name of used bossbar property
+     * @param   expectation
+     *          Expected values in the property
      */
-    public void invalidNumberForBossBarProgress(@NotNull BossBar bossBar, @NotNull String output,
-                                                @NotNull String configuredValue, @NotNull TabPlayer player) {
+    public void invalidBossBarProperty(@NonNull BossBar bossBar, @NonNull String output,
+                                        @NonNull String configuredValue, @NonNull TabPlayer player,
+                                        @NonNull String property, @NonNull String expectation) {
         // Placeholders are not initialized, because bridge did not respond yet (typically on join)
         if (player instanceof ProxyTabPlayer && !((ProxyTabPlayer)player).isBridgeConnected()) return;
 
         if (configuredValue.contains("%")) {
-            error(String.format("Placeholder \"%s\" used in progress of BossBar \"%s\" returned \"%s\" for player %s, " +
-                            "which cannot be evaluated to a number between 0 and 100.",
-                    configuredValue, bossBar.getName(), output, player.getName()));
+            error(String.format("Placeholder \"%s\" used in %s of BossBar \"%s\" returned \"%s\" for player %s, which cannot be evaluated to %s.",
+                    configuredValue, property, bossBar.getName(), output, player.getName(), expectation));
 
         } else {
-            error(String.format("BossBar \"%s\" has invalid input configured for progress (\"%s\"). " +
-                            "Expecting a number between 0 and 100 or a placeholder returning one.",
-                    bossBar.getName(), configuredValue));
+            error(String.format("BossBar \"%s\" has invalid input configured for %s (\"%s\"). Expecting %s or a placeholder returning one.",
+                    bossBar.getName(), property, configuredValue, expectation));
         }
     }
 
@@ -58,8 +61,8 @@ public class RuntimeErrorPrinter {
      * @param   player
      *          Player the placeholder returned output for
      */
-    public void invalidInputForNumericSorting(@NotNull SortingType type, @NotNull String placeholder,
-                                              @NotNull String output, @NotNull TabPlayer player) {
+    public void invalidInputForNumericSorting(@NonNull SortingType type, @NonNull String placeholder,
+                                              @NonNull String output, @NonNull TabPlayer player) {
         // Placeholders are not initialized, because bridge did not respond yet (typically on join)
         if (player instanceof ProxyTabPlayer && !((ProxyTabPlayer)player).isBridgeConnected()) return;
 
@@ -77,7 +80,7 @@ public class RuntimeErrorPrinter {
      * @param   player
      *          Player the output was received for
      */
-    public void invalidNumberForCondition(@NotNull String placeholder, @NotNull String output, @NotNull TabPlayer player) {
+    public void invalidNumberForCondition(@NonNull String placeholder, @NonNull String output, @NonNull TabPlayer player) {
         // Placeholders are not initialized, because bridge did not respond yet (typically on join)
         if (player instanceof ProxyTabPlayer && !((ProxyTabPlayer)player).isBridgeConnected()) return;
 
@@ -85,20 +88,46 @@ public class RuntimeErrorPrinter {
                 placeholder, output, player.getName()));
     }
 
-    public void invalidNumberForBelowName(@NotNull TabPlayer target, @NotNull String configuredValue, @NotNull String output) {
+    public void invalidNumberForBelowName(@NonNull TabPlayer target, @NonNull String configuredValue, @NonNull String output) {
         // Placeholders are not initialized, because bridge did not respond yet (typically on join)
         if (target instanceof ProxyTabPlayer && !((ProxyTabPlayer)target).isBridgeConnected()) return;
 
-        error(EnumChatFormat.decolor(String.format("Belowname number is configured to show \"%s\", but returned \"%s\" for player %s, which cannot be evaluated to a number.",
-                configuredValue, output, target.getName())));
+        String msg = String.format("Belowname value is configured to show \"%s\", but returned \"%s\" for player %s, which cannot be evaluated to a number.",
+                configuredValue, output, target.getName());
+        if (output.contains("%")) {
+            msg += " Did you perhaps forget to download a PlaceholderAPI expansion?";
+        }
+        error(msg);
     }
 
-    public void invalidNumberForPlayerlistObjective(@NotNull TabPlayer target, @NotNull String configuredValue, @NotNull String output) {
+    public void floatInBelowName(@NonNull TabPlayer target, @NonNull String configuredValue, @NonNull String output) {
         // Placeholders are not initialized, because bridge did not respond yet (typically on join)
         if (target instanceof ProxyTabPlayer && !((ProxyTabPlayer)target).isBridgeConnected()) return;
 
-        error(EnumChatFormat.decolor(String.format("Playerlist objective number is configured to show \"%s\", but returned \"%s\" for player %s, which cannot be evaluated to a number.",
-                configuredValue, output, target.getName())));
+        error(String.format("Belowname value is configured to show \"%s\", but returned \"%s\" " +
+                        "for player %s, which is a decimal number. Truncating to an integer.",
+                configuredValue, output, target.getName()));
+    }
+
+    public void invalidNumberForPlayerlistObjective(@NonNull TabPlayer target, @NonNull String configuredValue, @NonNull String output) {
+        // Placeholders are not initialized, because bridge did not respond yet (typically on join)
+        if (target instanceof ProxyTabPlayer && !((ProxyTabPlayer)target).isBridgeConnected()) return;
+
+        String msg = String.format("Playerlist objective value is configured to show \"%s\", but returned \"%s\" for player %s, which cannot be evaluated to a number.",
+                configuredValue, output, target.getName());
+        if (output.contains("%")) {
+            msg += " Did you perhaps forget to download a PlaceholderAPI expansion?";
+        }
+        error(msg);
+    }
+
+    public void floatInPlayerlistObjective(@NonNull TabPlayer target, @NonNull String configuredValue, @NonNull String output) {
+        // Placeholders are not initialized, because bridge did not respond yet (typically on join)
+        if (target instanceof ProxyTabPlayer && !((ProxyTabPlayer)target).isBridgeConnected()) return;
+
+        error(String.format("Playerlist objective value is configured to show \"%s\", but returned \"%s\" " +
+                        "for player %s, which is a decimal number. Truncating to an integer.",
+                configuredValue, output, target.getName()));
     }
 
     /**
@@ -111,7 +140,7 @@ public class RuntimeErrorPrinter {
      * @param   player
      *          Player with the group
      */
-    public void groupNotInSortingList(@NotNull Collection<String> list, @NotNull String group, @NotNull TabPlayer player) {
+    public void groupNotInSortingList(@NonNull Collection<String> list, @NonNull String group, @NonNull TabPlayer player) {
         // Ignore if groups are taken from bridge and it did not respond yet
         if (player instanceof ProxyTabPlayer && !((ProxyTabPlayer)player).isBridgeConnected()) return;
 
@@ -127,7 +156,7 @@ public class RuntimeErrorPrinter {
      * @param   player
      *          Player with none of the permissions
      */
-    public void noPermissionFromSortingList(@NotNull Collection<String> list, @NotNull TabPlayer player) {
+    public void noPermissionFromSortingList(@NonNull Collection<String> list, @NonNull TabPlayer player) {
         error(String.format("Player %s does not have any of the defined permissions in sorting list! Sorting list: %s. Player will be sorted on the bottom.",
                 player.getName(), String.join(",", list)));
     }
@@ -144,21 +173,11 @@ public class RuntimeErrorPrinter {
      * @param   player
      *          Player with the output
      */
-    public void valueNotInPredefinedValues(@NotNull String placeholder, @NotNull Collection<String> list,
-                                           @NotNull String output, @NotNull TabPlayer player) {
+    public void valueNotInPredefinedValues(@NonNull String placeholder, @NonNull Collection<String> list,
+                                           @NonNull String output, @NonNull TabPlayer player) {
         error(String.format("Sorting placeholder %s with pre-defined values [%s] returned \"%s\" for player %s, " +
                         "which is not defined. Player will be sorted on the bottom.",
                 placeholder, String.join(",", list), output, player.getName()));
-    }
-
-    /**
-     * Logs a warning if MineSkin ID is invalid.
-     *
-     * @param   id
-     *          MineSkin ID
-     */
-    public void unknownMineSkin(@NotNull String id) {
-        error("Failed to load skin by id: No skin with the id '" + id + "' was found");
     }
 
     /**
@@ -167,7 +186,7 @@ public class RuntimeErrorPrinter {
      * @param   name
      *          Given player name
      */
-    public void unknownPlayerSkin(@NotNull String name) {
+    public void unknownPlayerSkin(@NonNull String name) {
         error("Failed to load skin by player: No user with the name '" + name + "' was found");
     }
 
@@ -177,7 +196,7 @@ public class RuntimeErrorPrinter {
      * @param   message
      *          Message to log
      */
-    private void error(@NotNull String message) {
-        TAB.getInstance().getPlatform().logWarn(new SimpleComponent(message));
+    public void error(@NonNull String message) {
+        TAB.getInstance().getPlatform().logWarn(new TabTextComponent(message.replace('§', '&'), TabTextColor.RED));
     }
 }

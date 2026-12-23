@@ -1,307 +1,226 @@
 package me.neznamy.tab.shared.platform;
 
 import lombok.AllArgsConstructor;
-import lombok.RequiredArgsConstructor;
-import me.neznamy.tab.shared.Limitations;
-import me.neznamy.tab.shared.TAB;
+import lombok.NonNull;
 import me.neznamy.tab.shared.chat.EnumChatFormat;
-import me.neznamy.tab.shared.chat.TabComponent;
-import me.neznamy.tab.shared.chat.rgb.RGBUtils;
+import me.neznamy.tab.shared.chat.component.TabComponent;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.*;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Map;
 import java.util.stream.Collectors;
 
-@RequiredArgsConstructor
-public abstract class Scoreboard<T extends TabPlayer> {
-
-    /** Static to prevent spam when packet is sent to each player */
-    private static String lastTeamOverrideMessage;
-
-    /** Player this scoreboard belongs to */
-    protected final T player;
-
-    /** Scoreboard teams player has registered */
-    private final Set<String> registeredTeams = new HashSet<>();
-
-    /** Scoreboard objectives player has registered */
-    private final Set<String> registeredObjectives = new HashSet<>();
-
-    /** Flag tracking time between Login packet send and its processing */
-    private boolean frozen;
-
-    public final void setDisplaySlot(int slot, @NotNull String objective) {
-        if (frozen) return;
-        setDisplaySlot0(slot, objective);
-    }
-
-    public final void setScore(@NotNull String objective, @NotNull String scoreHolder, int score,
-                               @Nullable TabComponent displayName, @Nullable TabComponent numberFormat) {
-        if (frozen) return;
-        if (!registeredObjectives.contains(objective)) {
-            error("Tried to update score (%s) without the existence of its requested objective '%s' to player ", scoreHolder, objective);
-            return;
-        }
-        setScore0(objective, scoreHolder, score, displayName, numberFormat);
-    }
-
-    public final void removeScore(@NotNull String objective, @NotNull String scoreHolder) {
-        if (frozen) return;
-        if (!registeredObjectives.contains(objective)) {
-            error("Tried to remove score (%s) without the existence of its requested objective '%s' to player ", scoreHolder, objective);
-            return;
-        }
-        removeScore0(objective, scoreHolder);
-    }
-
-    public final void registerObjective(@NotNull String objectiveName, @NotNull String title, int display,
-                                  @Nullable TabComponent numberFormat) {
-        if (frozen) return;
-        if (!registeredObjectives.add(objectiveName)) {
-            error("Tried to register duplicated objective %s to player ", objectiveName);
-            return;
-        }
-        registerObjective0(objectiveName, cutTo(title, Limitations.SCOREBOARD_TITLE_PRE_1_13), display, numberFormat);
-    }
-
-    public final void unregisterObjective(@NotNull String objectiveName) {
-        if (frozen) return;
-        if (!registeredObjectives.remove(objectiveName)) {
-            error("Tried to unregister non-existing objective %s for player ", objectiveName);
-            return;
-        }
-        unregisterObjective0(objectiveName);
-    }
-
-    public final void updateObjective(@NotNull String objectiveName, @NotNull String title, int display,
-                                @Nullable TabComponent numberFormat) {
-        if (frozen) return;
-        if (!registeredObjectives.contains(objectiveName)) {
-            error("Tried to modify non-existing objective %s for player ", objectiveName);
-            return;
-        }
-        updateObjective0(objectiveName, cutTo(title, Limitations.SCOREBOARD_TITLE_PRE_1_13), display, numberFormat);
-    }
-
-    public final void registerTeam(@NotNull String name, @NotNull String prefix, @NotNull String suffix,
-                                   @NotNull NameVisibility visibility, @NotNull CollisionRule collision,
-                                   @NotNull Collection<String> players, int options, @NotNull EnumChatFormat color) {
-        if (frozen) return;
-        if (!registeredTeams.add(name)) {
-            error("Tried to register duplicated team %s to player ", name);
-            return;
-        }
-        registerTeam0(
-                name,
-                cutTo(prefix, Limitations.TEAM_PREFIX_SUFFIX_PRE_1_13),
-                cutTo(suffix, Limitations.TEAM_PREFIX_SUFFIX_PRE_1_13),
-                visibility,
-                collision,
-                players,
-                options,
-                color
-        );
-    }
-
-    public final void unregisterTeam(@NotNull String name) {
-        if (frozen) return;
-        if (!registeredTeams.remove(name)) {
-            error("Tried to unregister non-existing team %s for player ", name);
-            return;
-        }
-        unregisterTeam0(name);
-    }
-
-    public final void updateTeam(@NotNull String name, @NotNull String prefix, @NotNull String suffix,
-                                 @NotNull NameVisibility visibility, @NotNull CollisionRule collision,
-                                 int options, @NotNull EnumChatFormat color) {
-        if (frozen) return;
-        if (!registeredTeams.contains(name)) {
-            error("Tried to modify non-existing team %s for player ", name);
-            return;
-        }
-        updateTeam0(
-                name,
-                cutTo(prefix, Limitations.TEAM_PREFIX_SUFFIX_PRE_1_13),
-                cutTo(suffix, Limitations.TEAM_PREFIX_SUFFIX_PRE_1_13),
-                visibility,
-                collision,
-                options,
-                color
-        );
-    }
-
-    private void error(@NotNull String format, @NotNull Object... args) {
-        TAB.getInstance().debug(String.format(format, args) + player.getName());
-    }
+/**
+ * Scoreboard class for sending scoreboard objectives and teams.
+ */
+public interface Scoreboard {
 
     /**
-     * Marks for freeze.
-     */
-    public void freeze() {
-        frozen = true;
-    }
-
-    /**
-     * Clears frozen flag and clears maps of registered teams and objectives.
-     */
-    public void unfreeze() {
-        registeredTeams.clear();
-        registeredObjectives.clear();
-        frozen = false;
-    }
-
-    /**
-     * Cuts given string to specified character length (or length-1 if last character is a color character)
-     * and translates RGB to legacy colors. If string is not that long, the original string is returned.
-     * RGB codes are converted into legacy, since cutting is only needed for &lt;1.13.
-     * If {@code string} is {@code null}, empty string is returned.
+     * Registers new scoreboard objective.
      *
-     * @param   string
-     *          String to cut
-     * @param   length
-     *          Length to cut to
-     * @return  string cut to {@code length} characters
+     * @param   objectiveName
+     *          Objective name
+     * @param   title
+     *          Objective title
+     * @param   display
+     *          Display type
+     * @param   numberFormat
+     *          Default number format for all scores in this objective (1.20.3+)
      */
-    private String cutTo(@Nullable String string, int length) {
-        if (player.getVersion().getMinorVersion() >= 13) return string;
-        if (string == null) return "";
-        String legacyText = string;
-        if (string.contains("#")) {
-            //converting RGB to legacy colors
-            legacyText = RGBUtils.getInstance().convertRGBtoLegacy(string);
-        }
-        if (legacyText.length() <= length) return legacyText;
-        if (legacyText.charAt(length-1) == EnumChatFormat.COLOR_CHAR) {
-            return legacyText.substring(0, length-1); //cutting one extra character to prevent prefix ending with "&"
-        } else {
-            return legacyText.substring(0, length);
-        }
-    }
+    void registerObjective(@NonNull String objectiveName, @NonNull TabComponent title, @NonNull HealthDisplay display, @Nullable TabComponent numberFormat);
 
     /**
-     * Returns {@code true} if packet is a team packet, {@code false} if not.
+     * Sets display slot of an objective.
+     * @param   objectiveName
+     *          Objective name
+     * @param   displaySlot
+     *          Display slot
+     */
+    void setDisplaySlot(@NonNull String objectiveName, @NonNull DisplaySlot displaySlot);
+
+    /**
+     * Unregisters scoreboard objective.
      *
-     * @param   packet
-     *          Minecraft packet to check
-     * @return  {@code true} if is a team packet, {@code false} if not.
+     * @param   objectiveName
+     *          Objective name
      */
-    public boolean isTeamPacket(@NotNull Object packet) {
-        return false;
-    }
+    void unregisterObjective(@NonNull String objectiveName);
 
     /**
-     * Removes all real players from team if packet does not come from TAB and reports this to override log.
+     * Updates objective properties.
      *
-     * @param   packet
-     *          Packet to process
+     * @param   objectiveName
+     *          Objective name
+     * @param   title
+     *          New objective title
+     * @param   display
+     *          New objective display type: 0 = integer, 1 = hearts
+     * @param   numberFormat
+     *          New default number format for all scores
      */
-    public void onTeamPacket(@NotNull Object packet) {
-        // Empty by default, overridden by Bukkit, BungeeCord and Fabric
-    }
-
+    void updateObjective(@NonNull String objectiveName, @NonNull TabComponent title, HealthDisplay display, @Nullable TabComponent numberFormat);
+    
     /**
-     * Returns {@code true} if packet is a display objective packet, {@code false} if not.
+     * Sets score of a holder to specified value.
      *
-     * @param   packet
-     *          Minecraft packet to check
-     * @return  {@code true} if is a display objective packet, {@code false} if not.
+     * @param   objectiveName
+     *          Objective to set score on
+     * @param   scoreHolder
+     *          Name of score holder
+     * @param   score
+     *          Numeric score value
+     * @param   displayName
+     *          Display name of score holder (1.20.3+)
+     * @param   numberFormat
+     *          Number format of score value (1.20.3+)
      */
-    public boolean isDisplayObjective(@NotNull Object packet) {
-        return false;
-    }
+    void setScore(@NonNull String objectiveName, @NonNull String scoreHolder, int score,
+                  @Nullable TabComponent displayName, @Nullable TabComponent numberFormat);
 
     /**
-     * Processes display objective packet.
+     * Removes score from specified objective.
      *
-     * @param   packet
-     *          Packet to process
+     * @param   objectiveName
+     *          Objective to remove score from
+     * @param   scoreHolder
+     *          Name of score holder to remove score of
      */
-    public void onDisplayObjective(@NotNull Object packet) {
-        // Empty by default, overridden by Bukkit, BungeeCord and Fabric
-    }
-
+    void removeScore(@NonNull String objectiveName, @NonNull String scoreHolder);
+    
     /**
-     * Returns {@code true} if packet is an objective packet, {@code false} if not.
-     *
-     * @param   packet
-     *          Minecraft packet to check
-     * @return  {@code true} if is an objective packet, {@code false} if not.
-     */
-    public boolean isObjective(@NotNull Object packet) {
-        return false;
-    }
-
-    /**
-     * Processes objective packet.
-     *
-     * @param   packet
-     *          Packet to process
-     */
-    public void onObjective(@NotNull Object packet) {
-        // Empty by default, overridden by Bukkit, BungeeCord and Fabric
-    }
-
-    /**
-     * Returns player by given nickname.
+     * Registers new team into the scoreboard.
      *
      * @param   name
-     *          Nickname of player
-     * @return  Player from given nickname
+     *          Team name
+     * @param   prefix
+     *          Team prefix
+     * @param   suffix
+     *          Team suffix
+     * @param   visibility
+     *          Team nametag visibility
+     * @param   collision
+     *          Team collision rule
+     * @param   players
+     *          Players to add to the team
+     * @param   options
+     *          Team options:
+     *              0x01 - Allow friendly fire
+     *              0x02 - Can see friendly invisibles
+     * @param   color
+     *          Team color (name color and prefix/suffix color start)
      */
-    @Nullable
-    public static TabPlayer getPlayer(@NotNull String name) {
-        for (TabPlayer p : TAB.getInstance().getOnlinePlayers()) {
-            if (p.getNickname().equals(name))
-                return p; // Nicked name
-        }
-        return TAB.getInstance().getPlayer(name); // Try original name
-    }
+    void registerTeam(@NonNull String name, @NonNull TabComponent prefix, @NonNull TabComponent suffix,
+                      @NonNull NameVisibility visibility, @NonNull CollisionRule collision,
+                      @NonNull Collection<String> players, int options, @NonNull EnumChatFormat color);
 
-    public static void logTeamOverride(@NotNull String team, @NotNull String player, @NotNull String expectedTeam) {
-        String message = "Blocked attempt to add player " + player + " into team " + team + " (expected team: " + expectedTeam + ")";
-        //not logging the same message for every online player who received the packet
-        if (!message.equals(lastTeamOverrideMessage)) {
-            lastTeamOverrideMessage = message;
-            TAB.getInstance().getErrorManager().printError(message, Collections.emptyList(), false, TAB.getInstance().getErrorManager().getAntiOverrideLog());
-        }
-    }
+    /**
+     * Unregisters team from the scoreboard.
+     *
+     * @param   teamName
+     *          Team name
+     */
+    void unregisterTeam(@NonNull String teamName);
 
-    protected abstract void setDisplaySlot0(int slot, @NotNull String objective);
+    /**
+     * Updates team properties.
+     *
+     * @param   name
+     *          Team name
+     * @param   prefix
+     *          New team prefix
+     * @param   suffix
+     *          New team suffix
+     * @param   visibility
+     *          New team nametag visibility
+     * @param   collision
+     *          New team collision rule
+     * @param   options
+     *          New team options:
+     *              0x01 - Allow friendly fire
+     *              0x02 - Can see friendly invisibles
+     * @param   color
+     *          New team color (name color and prefix/suffix color start)
+     */
+    void updateTeam(@NonNull String name, @NonNull TabComponent prefix, @NonNull TabComponent suffix,
+                    @NonNull NameVisibility visibility, @NonNull CollisionRule collision,
+                    int options, @NonNull EnumChatFormat color);
 
-    protected abstract void setScore0(@NotNull String objective, @NotNull String scoreHolder, int score,
-                                   @Nullable TabComponent displayName, @Nullable TabComponent numberFormat);
+    /**
+     * Updates team prefix, suffix and color.
+     *
+     * @param   name
+     *          Team name
+     * @param   prefix
+     *          New team prefix
+     * @param   suffix
+     *          New team suffix
+     * @param   color
+     *          New team color (name color and prefix/suffix color start)
+     */
+    void updateTeam(@NonNull String name, @NonNull TabComponent prefix, @NonNull TabComponent suffix, @NonNull EnumChatFormat color);
 
-    protected abstract void removeScore0(@NotNull String objective, @NotNull String scoreHolder);
+    /**
+     * Updates collision rule.
+     *
+     * @param   name
+     *          Team name
+     * @param   collision
+     *          New collision rule
+     */
+    void updateTeam(@NonNull String name, @NonNull CollisionRule collision);
 
-    protected abstract void registerObjective0(@NotNull String objectiveName, @NotNull String title,
-                                            int display, @Nullable TabComponent numberFormat);
+    /**
+     * Updates visibility rule.
+     *
+     * @param   name
+     *          Team name
+     * @param   visibility
+     *          New visibility rule
+     */
+    void updateTeam(@NonNull String name, @NonNull NameVisibility visibility);
 
-    protected abstract void unregisterObjective0(@NotNull String objectiveName);
+    /**
+     * Resends all objectives and teams.
+     */
+    void resend();
 
-    protected abstract void updateObjective0(@NotNull String objectiveName, @NotNull String title,
-                                          int display, @Nullable TabComponent numberFormat);
+    /**
+     * Clears the entire scoreboard by unregistering all objectives and teams.
+     */
+    void clear();
 
-    protected abstract void registerTeam0(@NotNull String name, @NotNull String prefix, @NotNull String suffix,
-                                          @NotNull NameVisibility visibility, @NotNull CollisionRule collision,
-                                          @NotNull Collection<String> players, int options, @NotNull EnumChatFormat color);
+    /**
+     * Creates a dump of the scoreboard for debugging purposes.
+     *
+     * @return  A map containing the scoreboard's state, including objectives and teams.
+     */
+    @NotNull
+    Map<String, Object> dump();
 
-    protected abstract void unregisterTeam0(@NotNull String name);
-
-    protected abstract void updateTeam0(@NotNull String name, @NotNull String prefix, @NotNull String suffix,
-                                        @NotNull NameVisibility visibility, @NotNull CollisionRule collision,
-                                        int options, @NotNull EnumChatFormat color);
-
+    /**
+     * Team collision rule enum.
+     */
     @AllArgsConstructor
-    public enum CollisionRule {
+    enum CollisionRule {
 
+        /** Always pushes all players */
         ALWAYS("always"),
+
+        /** Never pushes anyone */
         NEVER("never"),
+
+        /** Only pushes players from other teams */
         PUSH_OTHER_TEAMS("pushOtherTeams"),
+
+        /** Only pushes players from own team */
         PUSH_OWN_TEAM("pushOwnTeam");
 
+        /** Map of code name to enum constant */
         private static final Map<String, CollisionRule> BY_NAME = Arrays.stream(values()).collect(Collectors.toMap(collisionRule -> collisionRule.string, collisionRule -> collisionRule));
+
+        /** Code name of this constant */
         private final String string;
 
         @Override
@@ -309,20 +228,42 @@ public abstract class Scoreboard<T extends TabPlayer> {
             return string;
         }
 
-        public static CollisionRule getByName(String name) {
+        /**
+         * Returns enum constant from code name. If invalid, {@link #ALWAYS}
+         * is returned.
+         *
+         * @param   name
+         *          Code name of the collision rule
+         * @return  Enum constant from given code name
+         */
+        @NotNull
+        public static CollisionRule getByName(@NotNull String name) {
             return BY_NAME.getOrDefault(name, ALWAYS);
         }
     }
 
+    /**
+     * Nametag visibility enum.
+     */
     @AllArgsConstructor
-    public enum NameVisibility {
+    enum NameVisibility {
 
+        /** Name can be seen by everyone */
         ALWAYS("always"),
+
+        /** Name cannot be seen by anyone */
         NEVER("never"),
+
+        /** Name is hidden from other teams */
         HIDE_FOR_OTHER_TEAMS("hideForOtherTeams"),
+
+        /** Name is hidden from own team */
         HIDE_FOR_OWN_TEAM("hideForOwnTeam");
 
+        /** Map of code name to enum constant */
         private static final Map<String, NameVisibility> BY_NAME = Arrays.stream(values()).collect(Collectors.toMap(visibility -> visibility.string, visibility -> visibility));
+
+        /** Code name of this constant */
         private final String string;
 
         @Override
@@ -330,44 +271,92 @@ public abstract class Scoreboard<T extends TabPlayer> {
             return string;
         }
 
+        /**
+         * Returns enum constant from code name. If invalid, {@link #ALWAYS}
+         * is returned.
+         *
+         * @param   name
+         *          Code name of the collision rule
+         * @return  Enum constant from given code name
+         */
         public static NameVisibility getByName(String name) {
             return BY_NAME.getOrDefault(name, ALWAYS);
         }
     }
 
-    public static class ObjectiveAction {
+    /**
+     * Class containing scoreboard objective action constants.
+     */
+    class ObjectiveAction {
 
+        /** Register objective action */
         public static final int REGISTER = 0;
+
+        /** Unregister objective action */
         public static final int UNREGISTER = 1;
+
+        /** Update objective action */
         public static final int UPDATE = 2;
     }
 
-    public static class HealthDisplay {
+    /**
+     * Class containing scoreboard objective health display constants.
+     */
+    enum HealthDisplay {
 
-        public static final int INTEGER = 0;
-        public static final int HEARTS = 1;
+        /** INTEGER display type */
+        INTEGER,
+
+        /** HEARTS display type (1.8+) */
+        HEARTS
     }
 
-    public static class DisplaySlot {
+    /**
+     * Class containing scoreboard display slot constants.
+     */
+    enum DisplaySlot {
 
-        public static final int PLAYER_LIST = 0;
-        public static final int SIDEBAR = 1;
-        public static final int BELOW_NAME = 2;
+        /** Playerlist slot in tablist aligned to the right */
+        PLAYER_LIST,
+
+        /** Sidebar slot on the right */
+        SIDEBAR,
+
+        /** Belowname slot below player nametags */
+        BELOW_NAME
     }
 
-    public static class ScoreAction {
+    /**
+     * Class containing scoreboard score action constants.
+     */
+    class ScoreAction {
 
+        /** Sets score (adds if not present) */
         public static final int CHANGE = 0;
+
+        /** Removes score */
         public static final int REMOVE = 1;
     }
 
+    /**
+     * Class containing scoreboard team action constants.
+     */
     @SuppressWarnings("unused")
-    public static class TeamAction {
+    class TeamAction {
 
+        /** Creates team */
         public static final int CREATE = 0;
+
+        /** Removes team */
         public static final int REMOVE = 1;
+
+        /** Updates team properties */
         public static final int UPDATE = 2;
+
+        /** Adds player into the team */
         public static final int ADD_PLAYER = 3;
+
+        /** Removes player from the team */
         public static final int REMOVE_PLAYER = 4;
     }
 }

@@ -1,24 +1,23 @@
 package me.neznamy.tab.platforms.velocity;
 
 import com.velocitypowered.api.event.Subscribe;
-import com.velocitypowered.api.event.command.CommandExecuteEvent;
-import com.velocitypowered.api.event.command.CommandExecuteEvent.CommandResult;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
 import com.velocitypowered.api.event.player.ServerPostConnectEvent;
+import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.proxy.Player;
-import me.neznamy.tab.shared.TabConstants;
+import me.neznamy.tab.shared.ProtocolVersion;
 import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.features.bossbar.BossBarManagerImpl;
-import me.neznamy.tab.shared.features.scoreboard.ScoreboardManagerImpl;
+import me.neznamy.tab.shared.TabConstants;
+import me.neznamy.tab.shared.data.Server;
 import me.neznamy.tab.shared.platform.EventListener;
 import me.neznamy.tab.shared.platform.TabPlayer;
+import me.neznamy.tab.shared.platform.decorators.SafeBossBar;
 import org.jetbrains.annotations.NotNull;
 
 /**
  * The core for Velocity forwarding events into all enabled features
  */
-@SuppressWarnings("UnstableApiUsage")
 public class VelocityEventListener implements EventListener<Player> {
 
     /**
@@ -29,7 +28,34 @@ public class VelocityEventListener implements EventListener<Player> {
      */
     @Subscribe
     public void onQuit(@NotNull DisconnectEvent e) {
-        quit(e.getPlayer().getUniqueId());
+        TAB tab = TAB.getInstance();
+        if (tab.isPluginDisabled()) return;
+        tab.getCPUManager().runTask(() -> {
+            // Only process the disconnect if the loaded player belongs to this exact connection to avoid processing
+            // disconnect of a different session with the same UUID that is still connected (because players are mapped by UUID in TAB)
+            TabPlayer player = tab.getPlayer(e.getPlayer().getUniqueId());
+            if (player != null && player.getPlayer() == e.getPlayer()) {
+                tab.getFeatureManager().onQuit(player);
+            }
+        });
+    }
+
+    /**
+     * Freezes Boss bar for 1.20.2+ players due to bug with adventure that causes disconnect
+     * on 1.20.5+ with "Network Protocol Error"
+     *
+     * @param   e
+     *          Event fired before player switches server for proper freezing
+     */
+    @Subscribe
+    public void preConnect(@NotNull ServerPreConnectEvent e) {
+        if (TAB.getInstance().isPluginDisabled()) return;
+        if (e.getResult().isAllowed()) {
+            TabPlayer p = TAB.getInstance().getPlayer(e.getPlayer().getUniqueId());
+            if (p != null && p.getVersionId() >= ProtocolVersion.V1_20_2.getNetworkId()) {
+                ((SafeBossBar<?>)p.getBossBar()).freeze();
+            }
+        }
     }
 
     /**
@@ -45,35 +71,26 @@ public class VelocityEventListener implements EventListener<Player> {
         if (tab.isPluginDisabled()) return;
         tab.getCPUManager().runTask(() -> {
             TabPlayer player = tab.getPlayer(e.getPlayer().getUniqueId());
+            if (player != null && player.getPlayer() != e.getPlayer()) {
+                // Player from a previous session with the same UUID whose disconnect was not processed yet, remove it
+                tab.getFeatureManager().onQuit(player);
+                player = null;
+            }
             if (player == null) {
+                if (!e.getPlayer().isActive()) return; // Player disconnected before this task ran, do not create a ghost player
                 tab.getFeatureManager().onJoin(createPlayer(e.getPlayer()));
             } else {
+                if (!(player.getScoreboard() instanceof VelocityScoreboard)) player.getScoreboard().resend();
                 tab.getFeatureManager().onServerChange(
                         player.getUniqueId(),
-                        e.getPlayer().getCurrentServer().map(s -> s.getServerInfo().getName()).orElse("null")
+                        Server.byName(e.getPlayer().getCurrentServer().map(s -> s.getServerInfo().getName()).orElse("null"))
                 );
                 tab.getFeatureManager().onTabListClear(player);
-                tab.getFeatureManager().onLoginPacket(player);
+                if (player.getVersionId() >= ProtocolVersion.V1_20_2.getNetworkId()) {
+                    ((SafeBossBar<?>)player.getBossBar()).unfreezeAndSynchronize();
+                }
             }
         });
-    }
-
-    /**
-     * Listens to command execute event to potentially cancel it.
-     *
-     * @param   e
-     *          Command execute event
-     */
-    @Subscribe
-    public void onCommand(@NotNull CommandExecuteEvent e) {
-        BossBarManagerImpl bossBarManager = TAB.getInstance().getFeatureManager().getFeature(TabConstants.Feature.BOSS_BAR);
-        if (bossBarManager != null && bossBarManager.getToggleCommand().substring(1).equals(e.getCommand())) {
-            e.setResult(CommandResult.command(TabConstants.COMMAND_PROXY + " bossbar"));
-        }
-        ScoreboardManagerImpl scoreboard = TAB.getInstance().getFeatureManager().getFeature(TabConstants.Feature.SCOREBOARD);
-        if (scoreboard != null && scoreboard.getToggleCommand().substring(1).equals(e.getCommand())) {
-            e.setResult(CommandResult.command(TabConstants.COMMAND_PROXY + " scoreboard"));
-        }
     }
 
     /**
@@ -85,8 +102,9 @@ public class VelocityEventListener implements EventListener<Player> {
     @Subscribe
     public void onPluginMessageEvent(@NotNull PluginMessageEvent e) {
         if (!e.getIdentifier().getId().equals(TabConstants.PLUGIN_MESSAGE_CHANNEL_NAME)) return;
+        e.setResult(PluginMessageEvent.ForwardResult.handled()); // Also cancel messages from players to prevent exploits
+        if (TAB.getInstance().isPluginDisabled()) return;
         if (e.getTarget() instanceof Player) {
-            e.setResult(PluginMessageEvent.ForwardResult.handled());
             pluginMessage(((Player) e.getTarget()).getUniqueId(), e.getData());
         }
     }

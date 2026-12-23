@@ -2,10 +2,9 @@ package me.neznamy.tab.platforms.bungeecord.features;
 
 import com.imaginarycode.minecraft.redisbungee.RedisBungeeAPI;
 import com.imaginarycode.minecraft.redisbungee.events.PubSubMessageEvent;
-import lombok.AllArgsConstructor;
 import me.neznamy.tab.platforms.bungeecord.BungeeTAB;
-import me.neznamy.tab.shared.TabConstants;
-import me.neznamy.tab.shared.features.redis.RedisSupport;
+import me.neznamy.tab.shared.TAB;
+import me.neznamy.tab.shared.features.proxy.ProxySupport;
 import net.md_5.bungee.api.ProxyServer;
 import net.md_5.bungee.api.plugin.Listener;
 import net.md_5.bungee.event.EventHandler;
@@ -14,12 +13,24 @@ import org.jetbrains.annotations.NotNull;
 /**
  * RedisBungee implementation for BungeeCord
  */
-@AllArgsConstructor
-public class BungeeRedisSupport extends RedisSupport implements Listener {
+public class BungeeRedisSupport extends ProxySupport implements Listener {
 
     /** Plugin reference for registering listener */
     @NotNull
     private final BungeeTAB plugin;
+
+    /**
+     * Constructs new instance with given parameters
+     *
+     * @param   plugin
+     *          Plugin reference
+     * @param   channelName
+     *          Name of the messaging channel
+     */
+    public BungeeRedisSupport(@NotNull BungeeTAB plugin, @NotNull String channelName) {
+        super(channelName);
+        this.plugin = plugin;
+    }
 
     /**
      * Listens to messages coming from other proxies.
@@ -29,24 +40,34 @@ public class BungeeRedisSupport extends RedisSupport implements Listener {
      */
     @EventHandler
     public void onMessage(@NotNull PubSubMessageEvent e) {
-        if (!e.getChannel().equals(TabConstants.REDIS_CHANNEL_NAME)) return;
+        if (!e.getChannel().equals(getChannelName())) return;
         processMessage(e.getMessage());
     }
 
     @Override
     public void register() {
         ProxyServer.getInstance().getPluginManager().registerListener(plugin, this);
-        RedisBungeeAPI.getRedisBungeeApi().registerPubSubChannels(TabConstants.REDIS_CHANNEL_NAME);
+        try {
+            RedisBungeeAPI.getRedisBungeeApi().registerPubSubChannels(getChannelName());
+        } catch (NullPointerException e) {
+            // java.lang.NullPointerException: Cannot invoke "com.imaginarycode.minecraft.redisbungee.api.PubSubListener.addChannel(String[])"
+            // because the return value of "com.imaginarycode.minecraft.redisbungee.api.RedisBungeePlugin.getPubSubListener()" is null
+            TAB.getInstance().getErrorManager().redisBungeeRegisterFail(e);
+        }
     }
 
     @Override
     public void unregister() {
         ProxyServer.getInstance().getPluginManager().unregisterListener(this);
-        RedisBungeeAPI.getRedisBungeeApi().unregisterPubSubChannels(TabConstants.REDIS_CHANNEL_NAME);
+        RedisBungeeAPI.getRedisBungeeApi().unregisterPubSubChannels(getChannelName());
     }
 
     @Override
     public void sendMessage(@NotNull String message) {
-        RedisBungeeAPI.getRedisBungeeApi().sendChannelMessage(TabConstants.REDIS_CHANNEL_NAME, message);
+        try {
+            RedisBungeeAPI.getRedisBungeeApi().sendChannelMessage(getChannelName(), message);
+        } catch (Exception e) {
+            TAB.getInstance().getErrorManager().redisBungeeMessageSendFail(e);
+        }
     }
 }

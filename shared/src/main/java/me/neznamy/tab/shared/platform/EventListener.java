@@ -1,8 +1,10 @@
 package me.neznamy.tab.shared.platform;
 
 import me.neznamy.tab.shared.TAB;
-import me.neznamy.tab.shared.TabConstants;
-import me.neznamy.tab.shared.proxy.ProxyPlatform;
+import me.neznamy.tab.shared.TabConstants.CpuUsageCategory;
+import me.neznamy.tab.shared.cpu.TimedCaughtTask;
+import me.neznamy.tab.shared.data.World;
+import me.neznamy.tab.shared.task.PluginMessageDecodeTask;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.UUID;
@@ -50,7 +52,7 @@ public interface EventListener<T> {
     default void worldChange(@NotNull UUID player, @NotNull String world) {
         if (TAB.getInstance().isPluginDisabled()) return;
         TAB.getInstance().getCPUManager().runTask(() ->
-                TAB.getInstance().getFeatureManager().onWorldChange(player, world));
+                TAB.getInstance().getFeatureManager().onWorldChange(player, World.byName(world)));
     }
 
     /**
@@ -62,9 +64,8 @@ public interface EventListener<T> {
      *          The message
      */
     default void pluginMessage(@NotNull UUID player, byte[] message) {
-        TAB.getInstance().getCPUManager().runMeasuredTask("Plugin message handling",
-                TabConstants.CpuUsageCategory.PLUGIN_MESSAGE, () ->
-                    ((ProxyPlatform)TAB.getInstance().getPlatform()).onPluginMessage(player, message));
+        TAB.getInstance().getCpu().getPluginMessageDecodeThread().execute(new TimedCaughtTask(TAB.getInstance().getCpu(), new PluginMessageDecodeTask(player, message),
+                "Plugin message handling", CpuUsageCategory.PLUGIN_MESSAGE_DECODE));
     }
 
     /**
@@ -82,21 +83,6 @@ public interface EventListener<T> {
         TabPlayer p = TAB.getInstance().getPlayer(player);
         if (p == null) return;
         p.setPlayer(newPlayer);
-    }
-
-    /**
-     * Forwards command preprocess to all features. Returns {@code true}
-     * if the event should be cancelled, {@code false} if not.
-     *
-     * @param   player
-     *          Player who ran the command
-     * @param   command
-     *          Executed command including /
-     * @return  {@code true} if event should be cancelled, {@code false} if not.
-     */
-    default boolean command(@NotNull UUID player, @NotNull String command) {
-        if (TAB.getInstance().isPluginDisabled()) return false;
-        return TAB.getInstance().getFeatureManager().onCommand(TAB.getInstance().getPlayer(player), command);
     }
 
     /**

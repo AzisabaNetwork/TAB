@@ -2,12 +2,20 @@ package me.neznamy.tab.shared.features.scoreboard;
 
 import lombok.Getter;
 import lombok.NonNull;
-import me.neznamy.tab.shared.TabConstants;
+import me.neznamy.tab.api.scoreboard.Line;
 import me.neznamy.tab.api.scoreboard.ScoreboardManager;
 import me.neznamy.tab.shared.TAB;
+import me.neznamy.tab.shared.TabConstants;
+import me.neznamy.tab.shared.cpu.ThreadExecutor;
+import me.neznamy.tab.shared.cpu.TimedCaughtTask;
+import me.neznamy.tab.shared.data.Server;
+import me.neznamy.tab.shared.features.ToggleManager;
+import me.neznamy.tab.shared.features.scoreboard.ScoreboardConfiguration.ScoreboardDefinition;
+import me.neznamy.tab.shared.features.scoreboard.lines.ScoreboardLineHolder;
+import me.neznamy.tab.shared.features.types.*;
 import me.neznamy.tab.shared.platform.Scoreboard;
 import me.neznamy.tab.shared.platform.TabPlayer;
-import me.neznamy.tab.shared.features.types.*;
+import me.neznamy.tab.shared.util.cache.StringToComponentCache;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -17,100 +25,102 @@ import java.util.Map.Entry;
 /**
  * Feature handler for scoreboard feature.
  */
-public class ScoreboardManagerImpl extends TabFeature implements ScoreboardManager, JoinListener,
-        CommandListener, DisplayObjectiveListener, ObjectiveListener, Loadable, UnLoadable, Refreshable,
-        QuitListener, LoginPacketListener {
+@Getter
+public class ScoreboardManagerImpl extends RefreshableFeature implements ScoreboardManager, JoinListener,
+        DisplayObjectiveListener, ObjectiveListener, Loadable,
+        QuitListener, CustomThreaded, ServerSwitchListener, Dumpable {
 
     /** Objective name used by this feature */
     public static final String OBJECTIVE_NAME = "TAB-Scoreboard";
 
-    //config options
-    @Getter private final String toggleCommand = config().getString("scoreboard.toggle-command", "/sb");
-    @Getter private final boolean usingNumbers = config().getBoolean("scoreboard.use-numbers", false);
-    private final boolean rememberToggleChoice = config().getBoolean("scoreboard.remember-toggle-choice", false);
-    private final boolean hiddenByDefault = config().getBoolean("scoreboard.hidden-by-default", false);
-    private final boolean respectOtherPlugins = config().getBoolean("scoreboard.respect-other-plugins", true);
-    @Getter private final int staticNumber = config().getInt("scoreboard.static-number", 0);
-    private final int joinDelay = config().getInt("scoreboard.delay-on-join-milliseconds", 0);
+    private final StringToComponentCache cache = new StringToComponentCache("Scoreboard", 1000);
+    private final StringToComponentCache numberFormatCache = new StringToComponentCache("Scoreboard NumberFormat", 1000);
 
-    //defined scoreboards
-    @Getter private final Map<String, me.neznamy.tab.api.scoreboard.Scoreboard> registeredScoreboards = new LinkedHashMap<>();
-    private me.neznamy.tab.api.scoreboard.Scoreboard[] definedScoreboards;
+    private final ThreadExecutor customThread = new ThreadExecutor("TAB Scoreboard Thread");
 
-    //list of players with disabled scoreboard
-    private final List<String> sbOffPlayers = rememberToggleChoice ? TAB.getInstance().getConfiguration().getPlayerDataFile()
-            .getStringList("scoreboard-off", new ArrayList<>()) : Collections.emptyList();
+    private final ScoreboardConfiguration configuration;
+
+    /** All registered scoreboards, both in config and using the API */
+    private final Map<String, ScoreboardImpl> registeredScoreboards = new LinkedHashMap<>();
+
+    /** Scoreboards defined in the config. This does not include scoreboards creating using API. */
+    private ScoreboardImpl[] definedScoreboards;
+
+    /** Manager for toggled players if remembering is enabled in config */
+    @Nullable
+    private ToggleManager toggleManager;
 
     //active scoreboard announcement
     @Nullable
     private me.neznamy.tab.api.scoreboard.Scoreboard announcement;
 
-    private final Set<TabPlayer> joinDelayed = Collections.newSetFromMap(new WeakHashMap<>());
-    private final WeakHashMap<me.neznamy.tab.api.TabPlayer, ScoreboardImpl> forcedScoreboard = new WeakHashMap<>();
-    @Getter private final WeakHashMap<me.neznamy.tab.api.TabPlayer, ScoreboardImpl> activeScoreboards = new WeakHashMap<>();
-    private final Set<me.neznamy.tab.api.TabPlayer> visiblePlayers = Collections.newSetFromMap(new WeakHashMap<>());
-    @Getter private final WeakHashMap<TabPlayer, String> otherPluginScoreboards = new WeakHashMap<>();
-    @Getter private final String featureName = "Scoreboard";
-    @Getter private final String refreshDisplayName = "Switching scoreboards";
+    /**
+     * Constructs new instance and loads config options.
+     *
+     * @param   configuration
+     *          Feature configuration
+     */
+    public ScoreboardManagerImpl(@NotNull ScoreboardConfiguration configuration) {
+        this.configuration = configuration;
+        if (configuration.isRememberToggleChoice()) {
+            toggleManager = new ToggleManager(TAB.getInstance().getConfiguration().getPlayerData(), "scoreboard-off");
+        }
+    }
 
     @Override
     public void load() {
-        Map<String, Map<String, Object>> map = config().getConfigurationSection("scoreboard.scoreboards");
-        boolean noConditionScoreboardFound = false;
-        String noConditionScoreboard = null;
-        for (Entry<String, Map<String, Object>> entry : map.entrySet()) {
-            if (entry.getValue() == null) {
-                TAB.getInstance().getConfigHelper().startup().invalidScoreboardSection(entry.getKey());
-                continue;
+        TAB.getInstance().getPlatform().registerCustomCommand(configuration.getToggleCommand().replaceFirst("/", ""), (p, args) -> {
+            if (!isActive()) return;
+            String[] forwardedArgs;
+            if (args.length == 0) {
+                forwardedArgs = new String[]{"scoreboard", "toggle"};
+            } else {
+                forwardedArgs = new String[args.length + 2];
+                forwardedArgs[0] = "scoreboard";
+                forwardedArgs[1] = "toggle";
+                System.arraycopy(args, 0, forwardedArgs, 2, args.length);
             }
-            String condition = (String) entry.getValue().get("display-condition");
-            if (condition == null || condition.isEmpty()) {
-                noConditionScoreboardFound = true;
-                noConditionScoreboard = entry.getKey();
-            } else if (noConditionScoreboardFound) {
-                TAB.getInstance().getConfigHelper().startup().nonLastNoConditionScoreboard(noConditionScoreboard, entry.getKey());
-            }
-            String title = TAB.getInstance().getConfigHelper().startup().fromMapOrElse(entry.getValue(), "title", "<Title not defined>",
-                    "Scoreboard \"" + entry.getKey() + "\" is missing title!");
-            List<String> lines = TAB.getInstance().getConfigHelper().startup().fromMapOrElse(entry.getValue(), "lines",
-                    Arrays.asList("scoreboard \"" + entry.getKey() +"\" is missing \"lines\" keyword!", "did you forget to configure it or just your spacing is wrong?"),
-                    "Scoreboard \"" + entry.getKey() + "\" is missing lines!");
-            ScoreboardImpl sb = new ScoreboardImpl(this, entry.getKey(), title, lines, condition);
-            registeredScoreboards.put(entry.getKey(), sb);
-            TAB.getInstance().getFeatureManager().registerFeature(TabConstants.Feature.scoreboardLine(entry.getKey()), sb);
+            TAB.getInstance().getCommand().execute(p, forwardedArgs);
+        });
+        for (Entry<String, ScoreboardDefinition> entry : configuration.getScoreboards().entrySet()) {
+            String scoreboardName = entry.getKey();
+            ScoreboardImpl sb = new ScoreboardImpl(this, scoreboardName, entry.getValue());
+            registeredScoreboards.put(scoreboardName, sb);
+            TAB.getInstance().getFeatureManager().registerFeature(TabConstants.Feature.scoreboardLine(scoreboardName), sb);
         }
-        definedScoreboards = registeredScoreboards.values().toArray(new me.neznamy.tab.api.scoreboard.Scoreboard[0]);
+        definedScoreboards = registeredScoreboards.values().stream().filter(s -> !s.isApi()).toArray(ScoreboardImpl[]::new);
         for (TabPlayer p : TAB.getInstance().getOnlinePlayers()) {
             onJoin(p);
         }
     }
 
+    @NotNull
+    @Override
+    public String getRefreshDisplayName() {
+        return "Switching scoreboards";
+    }
+
     @Override
     public void refresh(@NotNull TabPlayer p, boolean force) {
-        if (forcedScoreboard.containsKey(p) || !hasScoreboardVisible(p) ||
-                announcement != null || otherPluginScoreboards.containsKey(p) || joinDelayed.contains(p)) return;
+        if (p.scoreboardData.forcedScoreboard != null || !hasScoreboardVisible(p) ||
+                announcement != null || p.scoreboardData.joinDelayed) return;
         sendHighestScoreboard(p);
     }
 
     @Override
-    public void unload() {
-        for (me.neznamy.tab.api.scoreboard.Scoreboard board : definedScoreboards) {
-            board.unregister();
-        }
-    }
-
-    @Override
     public void onJoin(@NotNull TabPlayer connectedPlayer) {
-        TAB.getInstance().getPlaceholderManager().getTabExpansion().setScoreboardName(connectedPlayer, "");
-        TAB.getInstance().getPlaceholderManager().getTabExpansion().setScoreboardVisible(connectedPlayer, false);
-        if (joinDelay > 0) {
-            joinDelayed.add(connectedPlayer);
-            TAB.getInstance().getCPUManager().runTaskLater(joinDelay, featureName, TabConstants.CpuUsageCategory.PLAYER_JOIN, () -> {
-                if (!otherPluginScoreboards.containsKey(connectedPlayer)) setScoreboardVisible(connectedPlayer, hiddenByDefault == sbOffPlayers.contains(connectedPlayer.getName()), false);
-                joinDelayed.remove(connectedPlayer);
-            });
+        connectedPlayer.expansionData.setScoreboardName("");
+        connectedPlayer.expansionData.setScoreboardVisible(false);
+        if (toggleManager != null) toggleManager.convert(connectedPlayer);
+        if (configuration.getJoinDelay() > 0) {
+            connectedPlayer.scoreboardData.joinDelayed = true;
+            customThread.executeLater(new TimedCaughtTask(TAB.getInstance().getCpu(), () -> {
+                if (!connectedPlayer.isOnline()) return; // Player disconnected before the delay ran out
+                setScoreboardVisible(connectedPlayer, configuration.isHiddenByDefault() == (toggleManager != null && toggleManager.contains(connectedPlayer)), false);
+                connectedPlayer.scoreboardData.joinDelayed = false;
+            }, getFeatureName(), TabConstants.CpuUsageCategory.PLAYER_JOIN), configuration.getJoinDelay());
         } else {
-            setScoreboardVisible(connectedPlayer, hiddenByDefault == sbOffPlayers.contains(connectedPlayer.getName()), false);
+            setScoreboardVisible(connectedPlayer, configuration.isHiddenByDefault() == (toggleManager != null && toggleManager.contains(connectedPlayer)), false);
         }
     }
 
@@ -123,7 +133,7 @@ public class ScoreboardManagerImpl extends TabFeature implements ScoreboardManag
     public void sendHighestScoreboard(@NonNull TabPlayer p) {
         if (!hasScoreboardVisible(p)) return;
         ScoreboardImpl scoreboard = (ScoreboardImpl) detectHighestScoreboard(p);
-        ScoreboardImpl current = activeScoreboards.get(p);
+        ScoreboardImpl current = p.scoreboardData.activeScoreboard;
         if (scoreboard != current) {
             if (current != null) {
                 current.removePlayer(p);
@@ -141,9 +151,9 @@ public class ScoreboardManagerImpl extends TabFeature implements ScoreboardManag
      *          player to unregister scoreboard to
      */
     public void unregisterScoreboard(@NonNull TabPlayer p) {
-        if (activeScoreboards.containsKey(p)) {
-            activeScoreboards.get(p).removePlayer(p);
-            activeScoreboards.remove(p);
+        if (p.scoreboardData.activeScoreboard != null) {
+            p.scoreboardData.activeScoreboard.removePlayer(p);
+            p.scoreboardData.activeScoreboard = null;
         }
     }
 
@@ -155,188 +165,317 @@ public class ScoreboardManagerImpl extends TabFeature implements ScoreboardManag
      * @return  highest scoreboard player should see
      */
     public @Nullable me.neznamy.tab.api.scoreboard.Scoreboard detectHighestScoreboard(@NonNull TabPlayer p) {
-        if (forcedScoreboard.containsKey(p)) return forcedScoreboard.get(p);
-        for (me.neznamy.tab.api.scoreboard.Scoreboard sb : definedScoreboards) {
-            if (((ScoreboardImpl)sb).isConditionMet(p)) return sb;
+        if (p.scoreboardData.forcedScoreboard != null) return p.scoreboardData.forcedScoreboard;
+        for (ScoreboardImpl sb : definedScoreboards) {
+            if (sb.isConditionMet(p)) return sb;
         }
         return null;
     }
 
     @Override
-    public boolean onCommand(@NotNull TabPlayer sender, @NotNull String message) {
-        if (message.equals(toggleCommand) || message.startsWith(toggleCommand+" ")) {
-            TAB.getInstance().getCommand().execute(sender, message.replace(toggleCommand, "scoreboard").split(" "));
-            return true;
+    public void onDisplayObjective(@NotNull TabPlayer receiver, int slot, @Nullable String objective) {
+        if (slot != Scoreboard.DisplaySlot.SIDEBAR.ordinal()) {
+            return;
         }
-        return false;
+        if (objective == null) {
+            if (receiver.scoreboardData.otherPluginScoreboard != null) {
+                receiver.scoreboardData.otherPluginScoreboard = null;
+                if (receiver.scoreboardData.activeScoreboard != null) {
+                    receiver.getScoreboard().setDisplaySlot(OBJECTIVE_NAME, Scoreboard.DisplaySlot.SIDEBAR);
+                }
+            }
+        } else if (!objective.equals(OBJECTIVE_NAME)) {
+            TAB.getInstance().debug("Player " + receiver.getName() + " received scoreboard called " + objective + ", disabling TAB's scoreboard slotting.");
+            receiver.scoreboardData.otherPluginScoreboard = objective;
+        }
     }
 
-    @Override
-    public void onDisplayObjective(@NotNull TabPlayer receiver, int slot, @NotNull String objective) {
-        if (respectOtherPlugins && slot == Scoreboard.DisplaySlot.SIDEBAR && !objective.equals(OBJECTIVE_NAME)) {
-            TAB.getInstance().debug("Player " + receiver.getName() + " received scoreboard called " + objective + ", hiding TAB one.");
-            otherPluginScoreboards.put(receiver, objective);
-            ScoreboardImpl sb = activeScoreboards.get(receiver);
-            if (sb != null) {
-                TAB.getInstance().getCPUManager().runMeasuredTask(featureName, TabConstants.CpuUsageCategory.SCOREBOARD_PACKET_CHECK, () -> sb.removePlayer(receiver));
-            }
+    /**
+     * Handles a sidebar display sent through VelocityScoreboardAPI.
+     *
+     * <p>VelocityScoreboardAPI gives proxy objectives priority over downstream
+     * objectives. Its display event is therefore the last opportunity to remove
+     * TAB's proxy objective before the downstream display packet is cancelled.
+     * This method is intentionally called synchronously by the Velocity hook.</p>
+     *
+     * @param receiver
+     *          player receiving the packet
+     * @param slot
+     *          display slot
+     * @param objective
+     *          objective assigned to the slot, or {@code null}
+     */
+    public void onVelocityScoreboardDisplay(@NotNull TabPlayer receiver, int slot, @Nullable String objective) {
+        if (slot != Scoreboard.DisplaySlot.SIDEBAR.ordinal()) {
+            return;
+        }
+        if (objective == null) {
+            restoreAfterVelocityScoreboard(receiver);
+        } else if (!objective.equals(OBJECTIVE_NAME)) {
+            TAB.getInstance().debug("Player " + receiver.getName() + " received scoreboard called " + objective + ", releasing TAB's proxy scoreboard.");
+            receiver.scoreboardData.otherPluginScoreboard = objective;
+            unregisterScoreboard(receiver);
         }
     }
 
     @Override
     public void onObjective(@NotNull TabPlayer receiver, int action, @NotNull String objective) {
-        if (respectOtherPlugins && action == 1 && otherPluginScoreboards.containsKey(receiver) && otherPluginScoreboards.get(receiver).equals(objective)) {
-            TAB.getInstance().debug("Player " + receiver.getName() + " no longer has another scoreboard, sending TAB one.");
-            otherPluginScoreboards.remove(receiver);
-            TAB.getInstance().getCPUManager().runMeasuredTask(featureName, TabConstants.CpuUsageCategory.SCOREBOARD_PACKET_CHECK, () -> sendHighestScoreboard(receiver));
+        if (action == Scoreboard.ObjectiveAction.UNREGISTER && objective.equals(receiver.scoreboardData.otherPluginScoreboard)) {
+            TAB.getInstance().debug("Player " + receiver.getName() + " no longer has another scoreboard, slotting TAB scoreboard.");
+            receiver.scoreboardData.otherPluginScoreboard = null;
+            if (receiver.scoreboardData.activeScoreboard != null) {
+                receiver.getScoreboard().setDisplaySlot(OBJECTIVE_NAME, Scoreboard.DisplaySlot.SIDEBAR);
+            }
+        }
+    }
+
+    /**
+     * Handles removal of a downstream objective reported by VelocityScoreboardAPI.
+     * This is synchronous for the same reason as {@link #onVelocityScoreboardDisplay(TabPlayer, int, String)}.
+     *
+     * @param receiver
+     *          player receiving the packet
+     * @param objective
+     *          removed objective
+     */
+    public void onVelocityScoreboardUnregister(@NotNull TabPlayer receiver, @NotNull String objective) {
+        if (objective.equals(receiver.scoreboardData.otherPluginScoreboard)) {
+            restoreAfterVelocityScoreboard(receiver);
         }
     }
 
-    @Override
-    public @NotNull me.neznamy.tab.api.scoreboard.Scoreboard createScoreboard(@NonNull String name, @NonNull String title, @NonNull List<String> lines) {
-        me.neznamy.tab.api.scoreboard.Scoreboard sb = new ScoreboardImpl(this, name, title, lines, true);
-        registeredScoreboards.put(name, sb);
-        definedScoreboards = registeredScoreboards.values().toArray(new me.neznamy.tab.api.scoreboard.Scoreboard[0]);
-        return sb;
-    }
-
-    @Override
-    public void showScoreboard(@NonNull me.neznamy.tab.api.TabPlayer player, @NonNull me.neznamy.tab.api.scoreboard.Scoreboard scoreboard) {
-        ScoreboardImpl forced = forcedScoreboard.put(player, (ScoreboardImpl) scoreboard);
-        if (forced != null) {
-            forced.removePlayer((TabPlayer) player);
+    private void restoreAfterVelocityScoreboard(@NotNull TabPlayer receiver) {
+        if (receiver.scoreboardData.otherPluginScoreboard == null) {
+            return;
         }
-
-        ScoreboardImpl active = activeScoreboards.remove(player);
-        if (active != null) active.removePlayer((TabPlayer) player);
-
-        if (hasScoreboardVisible(player)) ((ScoreboardImpl) scoreboard).addPlayer((TabPlayer) player);
-    }
-
-    @Override
-    public void resetScoreboard(me.neznamy.tab.api.@NonNull TabPlayer player) {
-        ScoreboardImpl forced = forcedScoreboard.remove(player);
-        if (forced == null) return;
-        forced.removePlayer((TabPlayer) player);
-
-        me.neznamy.tab.api.scoreboard.Scoreboard sb = detectHighestScoreboard((TabPlayer) player);
-        if (sb == null) return; //no scoreboard available
-        activeScoreboards.put(player, (ScoreboardImpl) sb);
-        ((ScoreboardImpl) sb).addPlayer((TabPlayer) player);
-    }
-
-    @Override
-    public boolean hasScoreboardVisible(me.neznamy.tab.api.@NonNull TabPlayer player) {
-        return visiblePlayers.contains(player);
-    }
-
-    @Override
-    public boolean hasCustomScoreboard(me.neznamy.tab.api.@NonNull TabPlayer player) {
-        return forcedScoreboard.containsKey(player);
-    }
-
-    @Override
-    public void setScoreboardVisible(me.neznamy.tab.api.@NonNull TabPlayer p, boolean visible, boolean sendToggleMessage) {
-        TabPlayer player = (TabPlayer) p;
-        if (visiblePlayers.contains(player) == visible) return;
-        if (visible) {
-            visiblePlayers.add(player);
-            sendHighestScoreboard(player);
-            if (sendToggleMessage) {
-                player.sendMessage(TAB.getInstance().getConfiguration().getMessages().getScoreboardOn(), true);
-            }
-            if (rememberToggleChoice) {
-                if (hiddenByDefault) {
-                    if (!sbOffPlayers.contains(player.getName())) {
-                        sbOffPlayers.add(player.getName());
-                        savePlayers();
-                    }
-                } else {
-                    if (sbOffPlayers.remove(player.getName())) {
-                        savePlayers();
-                    }
-                }
-            }
-        } else {
-            visiblePlayers.remove(player);
-            unregisterScoreboard(player);
-            if (sendToggleMessage) {
-                player.sendMessage(TAB.getInstance().getConfiguration().getMessages().getScoreboardOff(), true);
-            }
-            if (rememberToggleChoice) {
-                if (hiddenByDefault) {
-                    if (sbOffPlayers.remove(player.getName())) {
-                        savePlayers();
-                    }
-                } else {
-                    if (!sbOffPlayers.contains(player.getName())) {
-                        sbOffPlayers.add(player.getName());
-                        savePlayers();
-                    }
-                }
-            }
-        }
-        TAB.getInstance().getPlaceholderManager().getTabExpansion().setScoreboardVisible(player, visible);
-    }
-
-    private void savePlayers() {
-        synchronized (sbOffPlayers) {
-            TAB.getInstance().getConfiguration().getPlayerDataFile().set("scoreboard-off", new ArrayList<>(sbOffPlayers));
-        }
-    }
-
-    @Override
-    public void toggleScoreboard(me.neznamy.tab.api.@NonNull TabPlayer player, boolean sendToggleMessage) {
-        setScoreboardVisible(player, !visiblePlayers.contains(player), sendToggleMessage);
-    }
-
-    @Override
-    public void announceScoreboard(@NonNull String scoreboard, int duration) {
-        if (duration < 0) throw new IllegalArgumentException("Duration cannot be negative");
-        ScoreboardImpl sb = (ScoreboardImpl) registeredScoreboards.get(scoreboard);
-        if (sb == null) throw new IllegalArgumentException("No registered scoreboard found with name " + scoreboard);
-        Map<TabPlayer, ScoreboardImpl> previous = new HashMap<>();
-        TAB.getInstance().getCPUManager().runMeasuredTask(featureName, "Adding announced Scoreboard", () -> {
-            announcement = sb;
-            for (TabPlayer all : TAB.getInstance().getOnlinePlayers()) {
-                if (!hasScoreboardVisible(all)) continue;
-                previous.put(all, activeScoreboards.get(all));
-                if (activeScoreboards.containsKey(all)) activeScoreboards.get(all).removePlayer(all);
-                sb.addPlayer(all);
-            }
-        });
-        TAB.getInstance().getCPUManager().runTaskLater(duration*1000,
-                featureName, "Removing announced Scoreboard", () -> {
-            for (TabPlayer all : TAB.getInstance().getOnlinePlayers()) {
-                if (!hasScoreboardVisible(all)) continue;
-                sb.removePlayer(all);
-                if (previous.get(all) != null) previous.get(all).addPlayer(all);
-            }
-            announcement = null;
-        });
-    }
-
-    @Override
-    public @Nullable me.neznamy.tab.api.scoreboard.Scoreboard getActiveScoreboard(me.neznamy.tab.api.@NonNull TabPlayer player) {
-        return activeScoreboards.get(player);
+        TAB.getInstance().debug("Player " + receiver.getName() + " no longer has another scoreboard, restoring TAB's proxy scoreboard.");
+        receiver.scoreboardData.otherPluginScoreboard = null;
+        sendHighestScoreboard(receiver);
     }
 
     @Override
     public void onQuit(@NotNull TabPlayer disconnectedPlayer) {
-        ScoreboardImpl sb = activeScoreboards.get(disconnectedPlayer);
+        ScoreboardImpl sb = disconnectedPlayer.scoreboardData.activeScoreboard;
         if (sb != null) {
             sb.removePlayerFromSet(disconnectedPlayer);
         }
     }
 
     @Override
-    public void onLoginPacket(TabPlayer player) {
-        if (!player.isLoaded()) return;
-        otherPluginScoreboards.remove(player);
-        ScoreboardImpl scoreboard = activeScoreboards.get(player);
-        if (scoreboard != null) {
-            scoreboard.removePlayerFromSet(player);
-            scoreboard.addPlayer(player);
+    @NotNull
+    public Object dump(@NotNull TabPlayer player) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("configuration", configuration.getSection().getMap());
+        map.put("chain", new LinkedHashMap<String, Object>() {{
+            for (ScoreboardImpl scoreboard : definedScoreboards) {
+                put(scoreboard.getName(), scoreboard.dump(player, player.scoreboardData.activeScoreboard));
+            }
+        }});
+        if (player.scoreboardData.otherPluginScoreboard != null) {
+            map.put("scoreboard feature occupied by another plugin", "Yes (\"" + player.scoreboardData.otherPluginScoreboard + "\")");
+        } else {
+            map.put("scoreboard feature occupied by another plugin", "No");
         }
+        map.put("scoreboard visible (= not toggled by user)", player.scoreboardData.visible);
+        if (player.scoreboardData.activeScoreboard != null) {
+            map.put("currently displayed scoreboard", new LinkedHashMap<String, Object>() {{
+                put("name", player.scoreboardData.activeScoreboard.getName());
+                put("title", player.scoreboardData.titleProperty.get());
+                List<String> lines = new ArrayList<>();
+                for (Line line : player.scoreboardData.activeScoreboard.getLines()) {
+                    lines.add(player.scoreboardData.lineProperties.get((ScoreboardLineHolder) line).textProperty.get() + " || " +
+                            player.scoreboardData.lineProperties.get((ScoreboardLineHolder) line).numberFormatProperty.get());
+                }
+                put("lines", lines);
+            }});
+        } else {
+            map.put("currently displayed scoreboard", null);
+        }
+        return map;
+    }
+
+    // ------------------
+    // API Implementation
+    // ------------------
+
+    @Override
+    @NotNull
+    public me.neznamy.tab.api.scoreboard.Scoreboard createScoreboard(@NonNull String name, @NonNull String title, @NonNull List<String> lines) {
+        ensureActive();
+        ScoreboardImpl sb = new ScoreboardImpl(this, name, new ScoreboardDefinition(null, title, lines), true);
+        registeredScoreboards.put(name, sb);
+        return sb;
+    }
+
+    @Override
+    public void removeScoreboard(@NonNull String name) {
+        ScoreboardImpl removed = registeredScoreboards.remove(name);
+        if (removed == null) {
+            throw new IllegalArgumentException("No registered scoreboard found with name " + name);
+        }
+
+        Set<TabPlayer> players = new HashSet<>(removed.getPlayers()); // Copy, unregister() clears the set
+        removed.unregister();
+        for (TabPlayer p : players) {
+            p.scoreboardData.forcedScoreboard = null;
+            sendHighestScoreboard(p);
+        }
+    }
+
+    @Override
+    public void removeScoreboard(@NonNull me.neznamy.tab.api.scoreboard.Scoreboard scoreboard) {
+        if (!registeredScoreboards.remove(scoreboard.getName(), (ScoreboardImpl) scoreboard)) {
+            throw new IllegalArgumentException("This scoreboard (" + scoreboard.getName() + ") is not registered.");
+        }
+
+        Set<TabPlayer> players = new HashSet<>(((ScoreboardImpl)scoreboard).getPlayers()); // Copy, unregister() clears the set
+        scoreboard.unregister();
+        for (TabPlayer p : players) {
+            p.scoreboardData.forcedScoreboard = null;
+            sendHighestScoreboard(p);
+        }
+    }
+
+    @Override
+    public void showScoreboard(@NonNull me.neznamy.tab.api.TabPlayer player, @NonNull me.neznamy.tab.api.scoreboard.Scoreboard scoreboard) {
+        ensureActive();
+        TabPlayer p = (TabPlayer) player;
+
+        customThread.execute(new TimedCaughtTask(TAB.getInstance().getCpu(), () -> {
+            if (p.scoreboardData.forcedScoreboard != null) {
+                p.scoreboardData.forcedScoreboard.removePlayer(p);
+            }
+            p.scoreboardData.forcedScoreboard = (ScoreboardImpl) scoreboard;
+
+            if (p.scoreboardData.activeScoreboard != null) {
+                p.scoreboardData.activeScoreboard.removePlayer(p);
+                p.scoreboardData.activeScoreboard = null;
+            }
+
+            if (hasScoreboardVisible(player)) ((ScoreboardImpl) scoreboard).addPlayer(p);
+        }, getFeatureName(), "Showing custom Scoreboard"));
+    }
+
+    @Override
+    public boolean hasCustomScoreboard(@NonNull me.neznamy.tab.api.TabPlayer player) {
+        ensureActive();
+        return ((TabPlayer)player).scoreboardData.forcedScoreboard != null;
+    }
+    
+    @Override
+    public void resetScoreboard(@NonNull me.neznamy.tab.api.TabPlayer player) {
+        ensureActive();
+        TabPlayer p = (TabPlayer) player;
+
+        customThread.execute(new TimedCaughtTask(TAB.getInstance().getCpu(), () -> {
+            if (p.scoreboardData.forcedScoreboard != null) {
+                p.scoreboardData.forcedScoreboard.removePlayer(p);
+                p.scoreboardData.forcedScoreboard = null;
+                me.neznamy.tab.api.scoreboard.Scoreboard sb = detectHighestScoreboard(p);
+                if (sb == null) return; //no scoreboard available
+                ((ScoreboardImpl) sb).addPlayer(p);
+            }
+        }, getFeatureName(), "Resetting custom Scoreboard"));
+    }
+
+    @Override
+    public boolean hasScoreboardVisible(@NonNull me.neznamy.tab.api.TabPlayer player) {
+        ensureActive();
+        return ((TabPlayer)player).scoreboardData.visible;
+    }
+
+    @Override
+    public void setScoreboardVisible(@NonNull me.neznamy.tab.api.TabPlayer p, boolean visible, boolean sendToggleMessage) {
+        ensureActive();
+        TabPlayer player = (TabPlayer) p;
+        if (player.scoreboardData.visible == visible) return;
+        if (visible) {
+            player.scoreboardData.visible = true;
+            sendHighestScoreboard(player);
+            if (sendToggleMessage) {
+                player.sendMessage(TAB.getInstance().getConfiguration().getMessages().getScoreboardOn());
+            }
+            if (toggleManager != null) {
+                if (configuration.isHiddenByDefault()) {
+                    toggleManager.add(player);
+                } else {
+                    toggleManager.remove(player);
+                }
+            }
+        } else {
+            player.scoreboardData.visible = false;
+            unregisterScoreboard(player);
+            if (sendToggleMessage) {
+                player.sendMessage(TAB.getInstance().getConfiguration().getMessages().getScoreboardOff());
+            }
+            if (toggleManager != null) {
+                if (configuration.isHiddenByDefault()) {
+                    toggleManager.remove(player);
+                } else {
+                    toggleManager.add(player);
+                }
+            }
+        }
+        player.expansionData.setScoreboardVisible(visible);
+    }
+
+    @Override
+    public void toggleScoreboard(@NonNull me.neznamy.tab.api.TabPlayer player, boolean sendToggleMessage) {
+        ensureActive();
+        setScoreboardVisible(player, !((TabPlayer)player).scoreboardData.visible, sendToggleMessage);
+    }
+
+    @Override
+    public void announceScoreboard(@NonNull String scoreboard, int duration) {
+        ensureActive();
+        if (duration < 0) throw new IllegalArgumentException("Duration cannot be negative");
+        ScoreboardImpl sb = registeredScoreboards.get(scoreboard);
+        if (sb == null) throw new IllegalArgumentException("No registered scoreboard found with name " + scoreboard);
+        Map<TabPlayer, ScoreboardImpl> previous = new HashMap<>();
+        customThread.execute(new TimedCaughtTask(TAB.getInstance().getCpu(), () -> {
+            announcement = sb;
+            for (TabPlayer all : TAB.getInstance().getOnlinePlayers()) {
+                if (!hasScoreboardVisible(all)) continue;
+                previous.put(all, all.scoreboardData.activeScoreboard);
+                if (all.scoreboardData.activeScoreboard != null) all.scoreboardData.activeScoreboard.removePlayer(all);
+                sb.addPlayer(all);
+            }
+        }, getFeatureName(), "Adding announced Scoreboard"));
+        customThread.executeLater(new TimedCaughtTask(TAB.getInstance().getCpu(), () -> {
+            for (TabPlayer all : TAB.getInstance().getOnlinePlayers()) {
+                if (!hasScoreboardVisible(all)) continue;
+                sb.removePlayer(all);
+                if (previous.get(all) != null) previous.get(all).addPlayer(all);
+            }
+            announcement = null;
+        }, getFeatureName(), "Removing announced Scoreboard"), duration*1000);
+    }
+
+    @Override
+    @Nullable
+    public ScoreboardImpl getActiveScoreboard(@NonNull me.neznamy.tab.api.TabPlayer player) {
+        ensureActive();
+        return ((TabPlayer)player).scoreboardData.activeScoreboard;
+    }
+
+    @NotNull
+    @Override
+    public String getFeatureName() {
+        return "Scoreboard";
+    }
+
+    @Override
+    public void onServerChange(@NotNull TabPlayer changed, @NotNull Server from, @NotNull Server to) {
+        if (changed.scoreboardData.otherPluginScoreboard != null) {
+            changed.scoreboardData.otherPluginScoreboard = null;
+            if (changed.scoreboardData.activeScoreboard != null) {
+                changed.getScoreboard().setDisplaySlot(OBJECTIVE_NAME, Scoreboard.DisplaySlot.SIDEBAR);
+            }
+        }
+    }
+
+    @NotNull
+    public Map<String, me.neznamy.tab.api.scoreboard.Scoreboard> getRegisteredScoreboards() {
+        return Collections.unmodifiableMap(registeredScoreboards);
     }
 }

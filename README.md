@@ -6,7 +6,7 @@ More information can be found at [Why TAB?](https://github.com/NEZNAMY/TAB/wiki/
 # Download
 ### Releases
 You can download full releases from [GitHub releases](https://github.com/NEZNAMY/TAB/releases), 
-[SpigotMC](https://www.spigotmc.org/resources/57806/) or [Modrinth](https://modrinth.com/plugin/tab-was-taken).
+[SpigotMC](https://www.spigotmc.org/resources/57806/), [Modrinth](https://modrinth.com/plugin/tab-was-taken), [BuiltByBit](https://builtbybit.com/resources/20631) or [CurseForge](https://www.curseforge.com/minecraft/mc-mods/tab).
 
 ### Dev builds
 Plugin's development is continuous and contains lots of small changes/fixes not worthy of being called a full
@@ -15,7 +15,7 @@ If you want to benefit from a recent change in the code before official release,
 from [GitHub actions](https://github.com/NEZNAMY/TAB/actions) (you must be logged into GitHub to be able to download it).  
 
 # Compiling
-Compilation requires JDK 17 and up.  
+Compilation requires JDK 25 and up.  
 To compile the plugin, run `./gradlew build` from the terminal.  
 Once the plugin compiles, grab the jar from `/jar/build/libs/` folder.  
 The universal jar contains all modules for all supported platforms.
@@ -43,16 +43,13 @@ Here is the full list of potential services and their status:
 |-------------------------------|--------------|
 | Updates for new MC versions   | ✔            |
 | Bug fixes                     | ✔            |
-| Wiki updates<sup>1</sup>      | ✔            |
+| Wiki improvements             | ✔            |
+| Performance optimizations     | ✔            |
 | Feature requests              | ❌            |
-| Customer support<sup>2</sup>  | ✔            |
-| Free user support<sup>3</sup> | ❌*           |
-| Optimization<sup>4</sup>      | ✔            |
+| Customer support<sup>1</sup>  | ✔            |
+| Free user support<sup>2</sup> | ❌*           |
 
-<sup>1</sup> - Adding new examples, guides and other kind of useful information people ask about.  
-<sup>2</sup> - Unrestricted assistance with the plugin for those, who bought a copy of the plugin when it was purchasable.  
-<sup>3</sup> - Unlimited access to my free time for everyone in the world.  
-<sup>4</sup> - Improving plugin's performance while not losing out on any features. This was done 
-proactively a lot in the past, so there isn't much to do anymore, only if someone actually finds and reports something.  
+<sup>1</sup> - Unrestricted assistance with the plugin for those, who bought a copy of the plugin when it was purchasable.  
+<sup>2</sup> - Unlimited access to my free time for everyone in the world.  
   
 *Instead, you can use [this fresh new community discord](https://discord.gg/YPqXt63YQj) made by a nice person who will provide this service.  

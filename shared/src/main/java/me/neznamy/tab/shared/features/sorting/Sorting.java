@@ -1,99 +1,92 @@
 package me.neznamy.tab.shared.features.sorting;
 
-import java.util.*;
-import java.util.function.BiFunction;
-import java.util.stream.Collectors;
-
 import lombok.Getter;
 import lombok.NonNull;
 import me.neznamy.tab.api.tablist.SortingManager;
 import me.neznamy.tab.shared.Limitations;
-import me.neznamy.tab.shared.features.types.JoinListener;
-import me.neznamy.tab.shared.features.types.Loadable;
-import me.neznamy.tab.shared.features.types.Refreshable;
-import me.neznamy.tab.shared.features.types.TabFeature;
-import me.neznamy.tab.shared.platform.Scoreboard;
-import me.neznamy.tab.shared.platform.TabPlayer;
 import me.neznamy.tab.shared.TAB;
 import me.neznamy.tab.shared.TabConstants;
 import me.neznamy.tab.shared.features.layout.LayoutManagerImpl;
 import me.neznamy.tab.shared.features.nametags.NameTag;
-import me.neznamy.tab.shared.features.redis.RedisPlayer;
-import me.neznamy.tab.shared.features.redis.RedisSupport;
-import me.neznamy.tab.shared.features.sorting.types.Groups;
-import me.neznamy.tab.shared.features.sorting.types.Permissions;
-import me.neznamy.tab.shared.features.sorting.types.Placeholder;
-import me.neznamy.tab.shared.features.sorting.types.PlaceholderAtoZ;
-import me.neznamy.tab.shared.features.sorting.types.PlaceholderHighToLow;
-import me.neznamy.tab.shared.features.sorting.types.PlaceholderLowToHigh;
-import me.neznamy.tab.shared.features.sorting.types.PlaceholderZtoA;
-import me.neznamy.tab.shared.features.sorting.types.SortingType;
+import me.neznamy.tab.shared.features.proxy.ProxyPlayer;
+import me.neznamy.tab.shared.features.proxy.ProxySupport;
+import me.neznamy.tab.shared.features.sorting.types.*;
+import me.neznamy.tab.shared.features.types.Dumpable;
+import me.neznamy.tab.shared.features.types.JoinListener;
+import me.neznamy.tab.shared.features.types.Loadable;
+import me.neznamy.tab.shared.features.types.RefreshableFeature;
+import me.neznamy.tab.shared.platform.TabPlayer;
+import me.neznamy.tab.shared.util.DumpUtils;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.*;
+import java.util.function.BiFunction;
 
 /**
  * Class for handling player sorting rules
  */
-public class Sorting extends TabFeature implements SortingManager, JoinListener, Loadable, Refreshable {
-
-    @Getter private final String featureName = "Team name refreshing";
-    @Getter private final String refreshDisplayName = "Updating team name";
+public class Sorting extends RefreshableFeature implements SortingManager, JoinListener, Loadable, Dumpable {
 
     private NameTag nameTags;
     private LayoutManagerImpl layout;
-    private RedisSupport redis;
+    private ProxySupport proxy;
     
     //map of all registered sorting types
     private final Map<String, BiFunction<Sorting, String, SortingType>> types = new LinkedHashMap<>();
-    
-    //if sorting is case-sensitive or not
-    @Getter private final boolean caseSensitiveSorting = config().getBoolean("scoreboard-teams.case-sensitive-sorting", true);
+
+    @Getter
+    @NotNull
+    private final SortingConfiguration configuration;
     
     //active sorting types
     private final SortingType[] usedSortingTypes;
-
-    //team names and notes
-    private final WeakHashMap<TabPlayer, String> shortTeamNames = new WeakHashMap<>();
-    private final WeakHashMap<TabPlayer, String> fullTeamNames = new WeakHashMap<>();
-    private final WeakHashMap<TabPlayer, String> teamNameNotes = new WeakHashMap<>();
-    private final WeakHashMap<me.neznamy.tab.api.TabPlayer, String> forcedTeamName = new WeakHashMap<>();
     
     /**
-     * Constructs new instance and loads config options
+     * Constructs new instance.
+     *
+     * @param   configuration
+     *          Feature configuration
      */
-    public Sorting() {
+    public Sorting(@NotNull SortingConfiguration configuration) {
+        this.configuration = configuration;
         types.put("GROUPS", Groups::new);
         types.put("PERMISSIONS", Permissions::new);
-        types.put("PLACEHOLDER", Placeholder::new);
+        types.put("PLACEHOLDER", (sorting, value) -> {
+            Placeholder.PlaceholderSplitResult split = Placeholder.splitValue(value);
+            return split == null ? null : new Placeholder(sorting, split);
+        });
         types.put("PLACEHOLDER_A_TO_Z", PlaceholderAtoZ::new);
         types.put("PLACEHOLDER_Z_TO_A", PlaceholderZtoA::new);
         types.put("PLACEHOLDER_LOW_TO_HIGH", PlaceholderLowToHigh::new);
         types.put("PLACEHOLDER_HIGH_TO_LOW", PlaceholderHighToLow::new);
-        usedSortingTypes = compile(config().getStringList("scoreboard-teams.sorting-types", new ArrayList<>()));
+        usedSortingTypes = compile(configuration.getSortingTypes());
     }
-    
+
+    @NotNull
+    @Override
+    public String getRefreshDisplayName() {
+        return "Updating team names";
+    }
+
     @Override
     public void refresh(@NotNull TabPlayer p, boolean force) {
-        String previousShortName = shortTeamNames.get(p);
+        String previousShortName = p.sortingData.shortTeamName;
         constructTeamNames(p);
-        if (!shortTeamNames.get(p).equals(previousShortName)) {
-            if (nameTags != null && getForcedTeamName(p) == null && !nameTags.hasTeamHandlingPaused(p) && !nameTags.getDisableChecker().isDisabledPlayer(p)) {
-                for (TabPlayer viewer : TAB.getInstance().getOnlinePlayers()) {
-                    viewer.getScoreboard().unregisterTeam(previousShortName);
-                }
-                nameTags.registerTeam(p);
-            }
-            if (layout != null) layout.updateTeamName(p, fullTeamNames.get(p));
+        if (!p.sortingData.shortTeamName.equals(previousShortName)) {
+            if (nameTags != null) nameTags.updateTeamName(p, p.sortingData.getShortTeamName());
+            if (layout != null) layout.updateTeamName(p, p.sortingData.getFullTeamName());
         }
     }
-    
+
     @Override
     public void load() {
         // All of these features are instantiated after this one, so they must be detected later
         nameTags = TAB.getInstance().getNameTagManager();
         layout = TAB.getInstance().getFeatureManager().getFeature(TabConstants.Feature.LAYOUT);
-        redis = TAB.getInstance().getFeatureManager().getFeature(TabConstants.Feature.REDIS_BUNGEE);
+        proxy = TAB.getInstance().getFeatureManager().getFeature(TabConstants.Feature.PROXY_SUPPORT);
         for (TabPlayer all : TAB.getInstance().getOnlinePlayers()) {
-            constructTeamNames(all);
+            onJoin(all);
         }
     }
     
@@ -114,7 +107,10 @@ public class Sorting extends TabFeature implements SortingManager, JoinListener,
             if (!types.containsKey(arr[0].toUpperCase())) {
                 TAB.getInstance().getConfigHelper().startup().invalidSortingTypeElement(arr[0].toUpperCase(), types.keySet());
             } else {
-                list.add(types.get(arr[0].toUpperCase()).apply(this, arr.length == 1 ? "" : element.substring(arr[0].length() + 1)));
+                SortingType type = types.get(arr[0].toUpperCase()).apply(this, arr.length == 1 ? "" : element.substring(arr[0].length() + 1));
+                if (type != null) {
+                    list.add(type);
+                }
             }
         }
         return list.toArray(new SortingType[0]);
@@ -128,7 +124,6 @@ public class Sorting extends TabFeature implements SortingManager, JoinListener,
      *          player to build team name for
      */
     public void constructTeamNames(@NotNull TabPlayer p) {
-        teamNameNotes.put(p, "");
         StringBuilder shortName = new StringBuilder();
         for (SortingType type : usedSortingTypes) {
             shortName.append(type.getChars(p));
@@ -142,14 +137,9 @@ public class Sorting extends TabFeature implements SortingManager, JoinListener,
         if (shortName.length() >= Limitations.TEAM_NAME_LENGTH) {
             shortName.setLength(Limitations.TEAM_NAME_LENGTH-1);
         }
-        String finalShortName = checkTeamName(p, shortName, 'A');
-        shortTeamNames.put(p, finalShortName);
-        fullTeamNames.put(p, fullName.append(finalShortName.charAt(finalShortName.length() - 1)).toString());
-
-        // Do not randomly override note
-        if (forcedTeamName.get(p) != null) {
-            teamNameNotes.put(p, "Set using API");
-        }
+        String finalShortName = checkTeamName(p, shortName);
+        p.sortingData.shortTeamName = finalShortName;
+        p.sortingData.fullTeamName = fullName.append(finalShortName.charAt(finalShortName.length() - 1)).toString();
     }
 
     /**
@@ -159,110 +149,107 @@ public class Sorting extends TabFeature implements SortingManager, JoinListener,
      *          player to build team name for
      * @param   currentName
      *          current up to 15 character long team name start
-     * @param   id
-     *          current character to check as 16th character
      * @return  first available full team name
      */
-    private @NotNull String checkTeamName(@NotNull TabPlayer p, @NotNull StringBuilder currentName, int id) {
-        String potentialTeamName = currentName.toString() + (char)id;
-        for (TabPlayer all : TAB.getInstance().getOnlinePlayers()) {
-            if (all == p) continue;
-            if (shortTeamNames.get(all) != null && shortTeamNames.get(all).equals(potentialTeamName)) {
-                return checkTeamName(p, currentName, id+1);
-            }
-        }
-        if (redis != null && redis.getRedisTeams() != null) {
-            for (RedisPlayer all : redis.getRedisPlayers().values()) {
-                if (redis.getRedisTeams().getTeamNames().get(all).equals(potentialTeamName)) {
-                    return checkTeamName(p, currentName, id+1);
+    @NotNull
+    private String checkTeamName(@NotNull TabPlayer p, @NotNull StringBuilder currentName) {
+        char id = 'A';
+        while (true) {
+            String potentialTeamName = currentName.toString() + id;
+            boolean nameTaken = false;
+            for (TabPlayer all : TAB.getInstance().getOnlinePlayers()) {
+                if (all == p) continue;
+                if (potentialTeamName.equals(all.sortingData.shortTeamName)) {
+                    nameTaken = true;
+                    break;
                 }
             }
+            if (!nameTaken && proxy != null && nameTags != null) {
+                for (ProxyPlayer all : proxy.getProxyPlayers().values()) {
+                    if (all.getNametag() != null && potentialTeamName.equals(all.getNametag().getResolvedTeamName())) {
+                        nameTaken = true;
+                        break;
+                    }
+                }
+            }
+            if (!nameTaken) {
+                return potentialTeamName;
+            }
+            id++;
         }
-        return potentialTeamName;
-    }
-    
-    /**
-     * Converts sorting types into user-friendly sorting types into /tab debug
-     *
-     * @return  user-friendly representation of sorting types
-     */
-    public @NotNull String typesToString() {
-        return Arrays.stream(usedSortingTypes).map(SortingType::getDisplayName).collect(Collectors.joining(" -> "));
     }
 
-    /**
-     * Returns short team name of specified player.
-     *
-     * @param   p
-     *          Player to get short team name of
-     * @return  short team name of specified player
-     */
     @NotNull
-    public String getShortTeamName(@NotNull TabPlayer p) {
-        String forced = getForcedTeamName(p);
-        if (forced != null) return forced;
-        return shortTeamNames.get(p);
+    @Override
+    public String getFeatureName() {
+        return "Sorting";
     }
 
-    /**
-     * Returns full team name of specified player.
-     *
-     * @param   p
-     *          Player to get full team name of
-     * @return  full team name of specified player
-     */
+    @Override
     @NotNull
-    public String getFullTeamName(@NotNull TabPlayer p) {
-        return fullTeamNames.get(p);
+    public Object dump(@NotNull TabPlayer player) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("configuration", configuration.getSection().getMap());
+        map.put("short-team-name", player.sortingData.shortTeamName.replaceAll("\\p{C}", ""));
+        map.put("full-team-name", player.sortingData.fullTeamName.replaceAll("\\p{C}", ""));
+        map.put("forced-team-name", player.sortingData.forcedTeamName);
+
+        List<List<String>> sortedPlayersTable = new ArrayList<>();
+        List<String> header = new ArrayList<>();
+        header.add("Player");
+        for (SortingType type : usedSortingTypes) {
+            header.add(type.getDisplayName());
+        }
+        Map<String, TabPlayer> players = new HashMap<>();
+        for (TabPlayer p : TAB.getInstance().getOnlinePlayers()) {
+            players.put(p.sortingData.shortTeamName, p);
+        }
+
+        Map<String, TabPlayer> sorted = new TreeMap<>(players);
+        for (TabPlayer p : sorted.values()) {
+            List<String> row = new ArrayList<>();
+            row.add(p.getName());
+            for (SortingType type : usedSortingTypes) {
+                row.add(type.getReturnedValue(p));
+            }
+            sortedPlayersTable.add(row);
+        }
+
+        map.put("players in the order they appear in tablist along with returned values of sorting types", DumpUtils.tableToLines(header, sortedPlayersTable));
+
+        return map;
     }
 
-    /**
-     * Returns team name note for player.
-     *
-     * @param   p
-     *          Player to get team name note of
-     * @return  team name note for player
-     */
-    @NotNull
-    public String getTeamNameNote(@NotNull TabPlayer p) {
-        return teamNameNotes.get(p);
-    }
-
-    /**
-     * Sets team note for player.
-     *
-     * @param   p
-     *          Player to set team name note of
-     * @param   note
-     *          Team name note
-     */
-    public void setTeamNameNote(@NotNull TabPlayer p, @NotNull String note) {
-        teamNameNotes.put(p, note);
-    }
+    // ------------------
+    // API Implementation
+    // ------------------
 
     @Override
     public void forceTeamName(@NonNull me.neznamy.tab.api.TabPlayer player, String name) {
-        if (Objects.equals(forcedTeamName.get(player), name)) return;
-        if (name != null && name.length() > Limitations.TEAM_NAME_LENGTH) throw new IllegalArgumentException("Team name cannot be more than 16 characters long.");
-        if (name != null) setTeamNameNote((TabPlayer) player, "Set using API");
-        NameTag nametag = TAB.getInstance().getNameTagManager();
-        if (nametag != null) nametag.unregisterTeam((TabPlayer) player, getShortTeamName((TabPlayer) player));
-        forcedTeamName.put(player, name);
-        if (nametag != null) nametag.registerTeam((TabPlayer) player);
-        if (layout != null) layout.updateTeamName((TabPlayer) player, fullTeamNames.get(player));
-        if (redis != null && nametag != null) redis.updateTeam((TabPlayer) player, getShortTeamName((TabPlayer) player),
-                ((TabPlayer) player).getProperty(TabConstants.Property.TAGPREFIX).get(),
-                ((TabPlayer) player).getProperty(TabConstants.Property.TAGSUFFIX).get(),
-                (nametag.getTeamVisibility((TabPlayer) player, (TabPlayer) player) ? Scoreboard.NameVisibility.ALWAYS : Scoreboard.NameVisibility.NEVER));
+        ensureActive();
+        TabPlayer p = (TabPlayer) player;
+        p.ensureLoaded();
+        if (Objects.equals(p.sortingData.forcedTeamName, name)) return;
+        if (name != null) {
+            if (name.length() > Limitations.TEAM_NAME_LENGTH) throw new IllegalArgumentException("Team name cannot be more than 16 characters long.");
+        }
+        p.sortingData.forcedTeamName = name;
+        if (layout != null) layout.updateTeamName(p, p.sortingData.getFullTeamName());
+        if (nameTags != null) nameTags.updateTeamName(p, p.sortingData.getShortTeamName());
     }
 
     @Override
+    @Nullable
     public String getForcedTeamName(@NonNull me.neznamy.tab.api.TabPlayer player) {
-        return forcedTeamName.get(player);
+        ensureActive();
+        return ((TabPlayer)player).sortingData.forcedTeamName;
     }
 
     @Override
-    public @NotNull String getOriginalTeamName(@NonNull me.neznamy.tab.api.TabPlayer player) {
-        return shortTeamNames.get((TabPlayer) player);
+    @NotNull
+    public String getOriginalTeamName(@NonNull me.neznamy.tab.api.TabPlayer player) {
+        ensureActive();
+        ((TabPlayer)player).ensureLoaded();
+        return ((TabPlayer)player).sortingData.shortTeamName;
     }
 }
